@@ -63,10 +63,13 @@ const etat = {
   notesP2Session: []
 };
 
-let file = [];                  // [{id, url, nom, fileObj?}, ...]
+const MAX_HISTORIQUE = 50;
+
+let file = [];                  // [{id, url, nom, fileObj?, _ancienVote?}, ...]
+let historique = [];            // [{video, valeur, phase}, ...] pour revenir en arrière
 let serveurEpuise = false;
 let promesseRemplissage = null;
-let votesEnAttente = [];        // [{ phase, video_id, valeur, tentatives }]
+let votesEnAttente = [];        // [{ phase, video_id, valeur, deltaFavori, tentatives }]
 let promesseEnvoi = null;
 let verrouVote = false;
 let lecteurPret = false;
@@ -129,6 +132,16 @@ function bornerNoteP2(val) {
   return Math.max(1, Math.min(100, n));
 }
 
+function libelleVotePhase1(pts) {
+  const labels = {
+    0: "Je n'aime pas (0 pt)",
+    1: "Neutre (+1 pt)",
+    2: "J'aime (+2 pts)",
+    4: "★ Mon Favori (+4 pts)"
+  };
+  return labels[pts] || String(pts);
+}
+
 function sauverCode(code) {
   try { localStorage.setItem(CLE_STOCKAGE_CODE, code); } catch (e) { /* ignoré */ }
 }
@@ -164,8 +177,33 @@ function majInterfacePhase() {
   badge.classList.toggle("phase-2", estP2);
 
   $("legende-clavier").innerHTML = estP2
-    ? "Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> ajuster · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±10 · <kbd>Entrée</kbd> valider · <kbd>Espace</kbd> pause · <kbd>M</kbd> son"
-    : "Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger";
+    ? "Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> ajuster · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±10 · <kbd>Entrée</kbd> valider · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>Espace</kbd> pause"
+    : "Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger";
+}
+
+function majBoutonRetour() {
+  const peutRevenir = historique.length > 0 && historique[historique.length - 1].phase === etat.phase;
+  $("btn-retour").disabled = !peutRevenir;
+}
+
+function majIndicateurEdition() {
+  const courante = file[0];
+  const enEdition = Boolean(courante && typeof courante._ancienVote === "number");
+  const banniere = $("banniere-edition");
+
+  for (const btn of document.querySelectorAll(".btn-vote")) {
+    btn.classList.toggle("vote-precedent", enEdition && etat.phase === 1 && Number(btn.dataset.points) === courante._ancienVote);
+  }
+
+  if (!enEdition) {
+    banniere.hidden = true;
+    return;
+  }
+
+  $("banniere-edition-texte").textContent = etat.phase === 2
+    ? "Modification de la note précédente (" + courante._ancienVote + " / 100) — ajustez puis validez"
+    : "Modification du vote précédent (« " + libelleVotePhase1(courante._ancienVote) + " ») — choisissez un nouveau vote";
+  banniere.hidden = false;
 }
 
 function majNoteP2(val) {
@@ -569,7 +607,13 @@ function initialiserLecteur() {
   $("barre-video-progres").style.width = "0%";
   $("video-temps").textContent = "0:00 / 0:00";
   $("video-info-format").hidden = true;
-  if (etat.phase === 2) majNoteP2(NOTE_P2_DEFAUT);
+  if (etat.phase === 2) {
+    const noteInit = typeof file[0]._ancienVote === "number" ? file[0]._ancienVote : NOTE_P2_DEFAUT;
+    $("note-p2-input").value = String(noteInit);
+    majNoteP2(noteInit);
+  }
+  majIndicateurEdition();
+  majBoutonRetour();
   jouer(slots[0]);
   lecteurPret = true;
   synchroniserPrechargement();
@@ -587,7 +631,13 @@ function passerALaSuivante() {
   nouveau.classList.add("visible");
   try { nouveau.currentTime = 0; } catch (e) { /* pas encore chargé */ }
   $("barre-video-progres").style.width = "0%";
-  if (etat.phase === 2) majNoteP2(NOTE_P2_DEFAUT);
+  if (etat.phase === 2) {
+    const noteInit = typeof file[0]._ancienVote === "number" ? file[0]._ancienVote : NOTE_P2_DEFAUT;
+    $("note-p2-input").value = String(noteInit);
+    majNoteP2(noteInit);
+  }
+  majIndicateurEdition();
+  majBoutonRetour();
   majBadgeFormatVideo(nouveau);
   majBarreTempsVideo();
   jouer(nouveau);
@@ -668,6 +718,21 @@ async function soumettreEvaluation(valeur) {
   if (!estP2) animerBoutonVote(valPropre);
 
   const video = file.shift();
+  const ancienVote = typeof video._ancienVote === "number" ? video._ancienVote : undefined;
+  delete video._ancienVote;
+
+  // Calcul du delta de favoris pour la synchronisation fiable avec le serveur
+  let deltaFavori = 0;
+  if (!estP2) {
+    if (ancienVote === undefined) {
+      deltaFavori = valPropre === 4 ? -1 : 0;
+    } else if (ancienVote !== 4 && valPropre === 4) {
+      deltaFavori = -1;
+    } else if (ancienVote === 4 && valPropre !== 4) {
+      deltaFavori = 1;
+    }
+  }
+
   if (!estP2 && valPropre === 4) etat.favoris = Math.max(0, etat.favoris - 1);
   etat.restantes = Math.max(0, etat.restantes - 1);
 
@@ -676,13 +741,29 @@ async function soumettreEvaluation(valeur) {
   } else if (valPropre in etat.stats) {
     etat.stats[valPropre]++;
   }
+
+  // Enregistre dans l'historique de session pour permettre de revenir en arrière
+  historique.push({ video: video, valeur: valPropre, phase: etat.phase });
+  if (historique.length > MAX_HISTORIQUE) historique.shift();
+
   majCompteurs();
+  majBoutonRetour();
+
+  if (ancienVote !== undefined && ancienVote !== valPropre) {
+    toast(
+      estP2
+        ? "Note modifiée : " + valPropre + " / 100"
+        : "Vote modifié : " + libelleVotePhase1(valPropre),
+      2600
+    );
+  }
 
   if (etat.mode === "supabase") {
     votesEnAttente.push({
       phase: etat.phase,
       video_id: video.id,
       valeur: valPropre,
+      deltaFavori: deltaFavori,
       tentatives: 0
     });
     traiterVotes();
@@ -717,6 +798,48 @@ async function soumettreEvaluation(valeur) {
 
   passerALaSuivante();
   remplirFile();
+}
+
+/** Revient à la vidéo précédente pour revoir / modifier son vote (ex. passer en Favori). */
+function revenirEnArriere() {
+  if (verrouVote) return;
+  if (historique.length === 0) return;
+
+  const dernier = historique[historique.length - 1];
+  if (dernier.phase !== etat.phase) return;
+
+  verrouVote = true;
+  setTimeout(() => { verrouVote = false; }, 220);
+
+  historique.pop();
+  const videoPrec = dernier.video;
+  videoPrec._ancienVote = dernier.valeur;
+
+  // Remet la vidéo en tête de file sans perdre les suivantes déjà chargées
+  file.unshift(videoPrec);
+
+  etat.restantes = Math.min(etat.total, etat.restantes + 1);
+  if (etat.phase === 2) {
+    if (etat.notesP2Session.length > 0) etat.notesP2Session.pop();
+  } else {
+    if (dernier.valeur === 4) {
+      etat.favoris = Math.min(QUOTA_FAVORIS_INIT, etat.favoris + 1);
+    }
+    if (dernier.valeur in etat.stats) {
+      etat.stats[dernier.valeur] = Math.max(0, etat.stats[dernier.valeur] - 1);
+    }
+  }
+
+  majCompteurs();
+  majBoutonRetour();
+
+  const venaitDeFin = !$("ecran-fin").hidden;
+  if (venaitDeFin) {
+    montrerEcran("vote");
+    initialiserLecteur();
+  } else {
+    passerALaSuivante();
+  }
 }
 
 async function finaliserEtape() {
@@ -784,6 +907,7 @@ async function boucleEnvoi() {
 
       if (vote.phase === 1 && msg.includes("FAVORIS_EPUISES")) {
         vote.valeur = 2;
+        vote.deltaFavori = 0;
         etat.favoris = 0;
         majCompteurs();
         toast("Quota de favoris atteint : ce vote a été enregistré comme « J'aime ».", 6000);
@@ -813,8 +937,11 @@ async function boucleEnvoi() {
 
 function synchroniserFavoris(reponse) {
   if (!reponse || typeof reponse.favoris_restants !== "number") return;
-  const enAttente = votesEnAttente.filter((v) => v.phase === 1 && v.valeur === 4).length;
-  etat.favoris = Math.max(0, reponse.favoris_restants - enAttente);
+  const deltaEnAttente = votesEnAttente
+    .filter((v) => v.phase === 1)
+    .reduce((acc, v) => acc + (v.deltaFavori || 0), 0);
+  const enEditionFavori = (etat.phase === 1 && file[0] && file[0]._ancienVote === 4) ? 1 : 0;
+  etat.favoris = Math.max(0, Math.min(QUOTA_FAVORIS_INIT, reponse.favoris_restants + deltaEnAttente + enEditionFavori));
   majCompteurs();
 }
 
@@ -924,6 +1051,9 @@ function montrerFin() {
     $("btn-export-top10").hidden = estP2 || classement.length < 5;
   }
 
+  const peutModifierDernier = historique.length > 0 && historique[historique.length - 1].phase === etat.phase;
+  $("btn-modifier-dernier").hidden = !peutModifierDernier;
+
   montrerEcran("fin");
 }
 
@@ -942,6 +1072,7 @@ async function demarrer(session) {
   }
 
   file = [];
+  historique = [];
   serveurEpuise = false;
   votesEnAttente = [];
   lecteurPret = false;
@@ -1248,6 +1379,9 @@ function brancherEvenements() {
     if (ev.code === "Space") {
       ev.preventDefault();
       basculerPause();
+    } else if (ev.key === "Backspace" || ev.key === "z" || ev.key === "Z") {
+      ev.preventDefault();
+      revenirEnArriere();
     } else if (ev.key === "m" || ev.key === "M") {
       $("btn-son").click();
     } else if (ev.key === "r" || ev.key === "R") {
@@ -1255,7 +1389,9 @@ function brancherEvenements() {
     }
   });
 
-  // Contrôles lecteur
+  // Contrôles lecteur & retour arrière
+  $("btn-retour").addEventListener("click", revenirEnArriere);
+  $("btn-modifier-dernier").addEventListener("click", revenirEnArriere);
   $("btn-pause").addEventListener("click", basculerPause);
   $("scene").addEventListener("click", (ev) => {
     if (ev.target.closest("#barre-video-wrap")) return;

@@ -171,6 +171,10 @@
           <strong id="code-rappel">----</strong>
         </button>
         <span id="badge-source-vote" class="badge-mini" hidden></span>
+        <button id="btn-retour" class="btn-mini btn-mini-retour" type="button" title="Revenir à la vidéo précédente pour modifier le vote (Retour arrière / Z)" aria-label="Revenir à la vidéo précédente" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          <span class="retour-libelle">Précédente</span>
+        </button>
         <button id="btn-pause" class="btn-mini" type="button" title="Lecture / Pause (Espace)" aria-label="Lecture ou pause">
           <svg id="icone-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
           <svg id="icone-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><polygon points="6,4 20,12 6,20"></polygon></svg>
@@ -209,6 +213,11 @@
         <span class="spinner" aria-hidden="true"></span>
         <span>Chargement…</span>
       </div>
+    </div>
+
+    <!-- Bandeau discret affiché lorsqu'on revient modifier un vote précédent -->
+    <div id="banniere-edition" class="banniere-edition" role="status" hidden>
+      <span id="banniere-edition-texte">Modification du vote précédent</span>
     </div>
 
     <!-- ===== CONTRÔLES PHASE 1 : 4 BOUTONS (0, +1, +2, +4 FAVORI) ===== -->
@@ -331,7 +340,10 @@
         <div id="fin-classement" class="fin-classement"></div>
       </div>
 
-      <button id="btn-retour-accueil" class="btn btn-discret" type="button">Retour à l'accueil</button>
+      <div class="fin-actions-bas">
+        <button id="btn-modifier-dernier" class="btn" type="button" hidden>Modifier la dernière vidéo</button>
+        <button id="btn-retour-accueil" class="btn btn-discret" type="button">Retour à l'accueil</button>
+      </div>
     </div>
   </section>
 

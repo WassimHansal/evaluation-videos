@@ -41,4 +41,4 @@ Toutes les données brutes et agrégées sont stockées dans PostgreSQL et expor
 
 - **Phase 1** : `1` (0 pt), `2` (+1 pt), `3` (+2 pts), `4` (+4 Favori)
 - **Phase 2** : `←` / `→` (±1), `Shift + ←` / `→` (±10), `Entrée` (valider la note)
-- **Lecteur** : `Espace` (pause), `M` (son), `R` (recharger)
+- **Navigation & lecteur** : `Retour arrière` (`⌫`) ou `Z` (revenir à la vidéo précédente pour modifier le vote), `Espace` (pause), `M` (son), `R` (recharger)

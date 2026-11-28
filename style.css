@@ -1068,6 +1068,41 @@ kbd {
 .fin-phase2-bloc p { margin: 0; }
 .fin-stats-3 { grid-template-columns: repeat(3, 1fr); }
 
+/* ---------- Retour en arrière & modification du vote ---------- */
+.btn-mini:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.btn-mini-retour {
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0 11px 0 8px;
+}
+.banniere-edition {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(91, 140, 255, 0.13);
+  border: 1px solid rgba(91, 140, 255, 0.35);
+  color: #c6d9ff;
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-align: center;
+}
+.btn-vote.vote-precedent {
+  box-shadow: 0 0 0 2.5px #eef1f9, 0 6px 16px rgba(0, 0, 0, 0.34);
+}
+.fin-actions-bas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
 /* ---------- Responsive desktop (>= 760px) ---------- */
 @media (min-width: 760px) {
   #app { padding: 20px 24px 14px; }
@@ -1081,6 +1116,11 @@ kbd {
   .legende-clavier { display: block; }
   .fin-stats { grid-template-columns: repeat(4, 1fr); }
   .fin-stats.fin-stats-3 { grid-template-columns: repeat(3, 1fr); }
+}
+
+@media (max-width: 520px) {
+  .retour-libelle { display: none; }
+  .btn-mini-retour { padding: 0 10px; }
 }
 
 @media (max-width: 440px) {

@@ -504,8 +504,12 @@ begin
 end;
 $$;
 
--- 4.d Enregistre UN vote Phase 1 (0, 1, 2 ou 4) et vérifie l'activation
---     automatique de la Phase 2.
+-- 4.d Enregistre OU modifie UN vote Phase 1 (0, 1, 2 ou 4) et vérifie
+--     l'activation automatique de la Phase 2.
+--     Gère proprement le quota de 20 favoris lors d'un retour en arrière :
+--       - Passage vers Favori (ex. 2 -> 4) : décrémente favoris_restants (-1)
+--       - Retrait d'un Favori (ex. 4 -> 2) : restitue le favori (+1)
+--       - Même note renvoyée (retry réseau) : idempotent, ne modifie rien.
 create or replace function public.enregistrer_vote(
   p_code     text,
   p_video_id bigint,
@@ -517,17 +521,18 @@ security definer
 set search_path = public
 as $$
 declare
-  v_user      uuid;
-  v_inseres   int;
-  v_favoris   smallint;
-  v_p2_actif  boolean;
-  v_nb_p2     int;
+  v_user          uuid;
+  v_ancien_points smallint;
+  v_favoris       smallint;
+  v_statut        text;
+  v_p2_actif      boolean;
+  v_nb_p2         int;
 begin
   if p_points not in (0, 1, 2, 4) then
     raise exception 'POINTS_INVALIDES';
   end if;
 
-  select id into v_user
+  select id, favoris_restants into v_user, v_favoris
     from public.users
    where code_reprise = upper(trim(p_code))
      for update;
@@ -536,39 +541,58 @@ begin
     raise exception 'SESSION_INVALIDE';
   end if;
 
-  insert into public.votes (user_id, video_id, points)
-  values (v_user, p_video_id, p_points)
-  on conflict (user_id, video_id) do nothing;
+  select points into v_ancien_points
+    from public.votes
+   where user_id = v_user
+     and video_id = p_video_id;
 
-  get diagnostics v_inseres = row_count;
-
-  if v_inseres = 0 then
-    select favoris_restants into v_favoris from public.users where id = v_user;
-    select phase2_active, nb_videos_phase2 into v_p2_actif, v_nb_p2 from public.config_etude where id = 1;
-    return json_build_object(
-      'statut',           'deja_vote',
-      'favoris_restants', v_favoris,
-      'phase2_active',    v_p2_actif,
-      'nb_videos_phase2', v_nb_p2
-    );
-  end if;
-
-  if p_points = 4 then
-    update public.users
-       set favoris_restants  = favoris_restants - 1,
-           derniere_activite = now()
-     where id = v_user
-       and favoris_restants > 0
-    returning favoris_restants into v_favoris;
-
-    if not found then
-      raise exception 'FAVORIS_EPUISES';
+  if v_ancien_points is null then
+    -- Nouveau vote
+    if p_points = 4 then
+      if v_favoris <= 0 then
+        raise exception 'FAVORIS_EPUISES';
+      end if;
+      v_favoris := v_favoris - 1;
     end if;
-  else
+
+    insert into public.votes (user_id, video_id, points)
+    values (v_user, p_video_id, p_points);
+
     update public.users
-       set derniere_activite = now()
-     where id = v_user
-    returning favoris_restants into v_favoris;
+       set favoris_restants  = v_favoris,
+           derniere_activite = now()
+     where id = v_user;
+
+    v_statut := 'ok';
+
+  elsif v_ancien_points = p_points then
+    -- Même vote renvoyé (ex. reprise réseau) : idempotent
+    update public.users set derniere_activite = now() where id = v_user;
+    v_statut := 'inchange';
+
+  else
+    -- Modification d'un vote précédent (retour en arrière)
+    if v_ancien_points <> 4 and p_points = 4 then
+      if v_favoris <= 0 then
+        raise exception 'FAVORIS_EPUISES';
+      end if;
+      v_favoris := v_favoris - 1;
+    elsif v_ancien_points = 4 and p_points <> 4 then
+      v_favoris := least(20, v_favoris + 1);
+    end if;
+
+    update public.votes
+       set points     = p_points,
+           created_at = now()
+     where user_id = v_user
+       and video_id = p_video_id;
+
+    update public.users
+       set favoris_restants  = v_favoris,
+           derniere_activite = now()
+     where id = v_user;
+
+    v_statut := 'modifie';
   end if;
 
   -- Déclenche automatiquement la Phase 2 dès que le seuil (>= 8 votes/vidéo) est atteint.
@@ -576,7 +600,7 @@ begin
   select nb_videos_phase2 into v_nb_p2 from public.config_etude where id = 1;
 
   return json_build_object(
-    'statut',           'ok',
+    'statut',           v_statut,
     'favoris_restants', v_favoris,
     'phase2_active',    v_p2_actif,
     'nb_videos_phase2', v_nb_p2
@@ -584,7 +608,7 @@ begin
 end;
 $$;
 
--- 4.e Enregistre UNE note Phase 2 (échelle de 1 à 100) sur une vidéo du Top 10 %.
+-- 4.e Enregistre OU modifie UNE note Phase 2 (échelle de 1 à 100) sur le Top 10 %.
 create or replace function public.enregistrer_vote_phase2(
   p_code     text,
   p_video_id bigint,
@@ -596,9 +620,10 @@ security definer
 set search_path = public
 as $$
 declare
-  v_user     uuid;
-  v_p2_actif boolean;
-  v_inseres  int;
+  v_user        uuid;
+  v_p2_actif    boolean;
+  v_ancienne    smallint;
+  v_statut      text;
 begin
   if p_note < 1 or p_note > 100 then
     raise exception 'NOTE_INVALIDE';
@@ -622,15 +647,30 @@ begin
     raise exception 'SESSION_INVALIDE';
   end if;
 
-  insert into public.votes_phase2 (user_id, video_id, note)
-  values (v_user, p_video_id, p_note)
-  on conflict (user_id, video_id) do nothing;
+  select note into v_ancienne
+    from public.votes_phase2
+   where user_id = v_user
+     and video_id = p_video_id;
 
-  get diagnostics v_inseres = row_count;
+  if v_ancienne is null then
+    insert into public.votes_phase2 (user_id, video_id, note)
+    values (v_user, p_video_id, p_note);
+    v_statut := 'ok';
+  elsif v_ancienne = p_note then
+    v_statut := 'inchange';
+  else
+    update public.votes_phase2
+       set note       = p_note,
+           created_at = now()
+     where user_id = v_user
+       and video_id = p_video_id;
+    v_statut := 'modifie';
+  end if;
+
   update public.users set derniere_activite = now() where id = v_user;
 
   return json_build_object(
-    'statut', case when v_inseres = 0 then 'deja_vote' else 'ok' end,
+    'statut', v_statut,
     'note',   p_note
   );
 end;
