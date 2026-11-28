@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c101b">
+  <meta name="description" content="Application web d'évaluation rapide de vidéos courtes avec reprise par code, quota de favoris, préchargement instantané et mode hybride Supabase / dossier local.">
+  <title>Évaluation de vidéos</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app">
+
+  <!-- Bandeaux d'information (cachés tant qu'ils ne servent pas) -->
+  <div id="alerte-config" class="bandeau bandeau-erreur" role="alert" hidden></div>
+  <div id="statut-envoi" class="bandeau bandeau-attention" role="status" hidden></div>
+
+  <!-- ===================== ÉCRAN 1 : ACCUEIL ===================== -->
+  <section id="ecran-accueil" class="ecran ecran-carte">
+    <div class="carte">
+      <div class="entete-accueil">
+        <div class="entete-titre-ligne">
+          <h1>Évaluation de vidéos</h1>
+          <span id="badge-mode-actif" class="badge-mode">Supabase</span>
+        </div>
+        <p class="intro">
+          Vous allez visionner des vidéos courtes, une par une, dans un ordre aléatoire.
+          Donnez votre avis sur chacune d'elles. Vous pouvez vous arrêter à tout moment
+          et reprendre plus tard grâce à votre <strong>code de reprise</strong>.
+        </p>
+      </div>
+
+      <!-- Sélecteur de source (mode hybride) -->
+      <div class="bloc-modes" role="tablist" aria-label="Mode de fonctionnement">
+        <button id="tab-supabase" class="mode-btn actif" type="button" role="tab" aria-selected="true" data-mode="supabase">
+          Étude (Supabase)
+        </button>
+        <button id="tab-local" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="local">
+          Dossier local
+        </button>
+        <button id="tab-demo" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="demo">
+          Démo rapide
+        </button>
+      </div>
+
+      <!-- Panneau Mode Supabase -->
+      <div id="panel-supabase" class="panel-mode">
+        <button id="btn-reprise-auto" class="btn btn-principal" type="button" hidden></button>
+
+        <button id="btn-nouvelle" class="btn btn-principal" type="button">
+          Commencer une nouvelle session
+        </button>
+
+        <div class="separateur"><span>ou</span></div>
+
+        <form id="form-reprise" autocomplete="off">
+          <label for="champ-code">J'ai déjà un code de reprise</label>
+          <div class="ligne">
+            <input id="champ-code" type="text" inputmode="text" maxlength="9"
+                   autocomplete="off" autocapitalize="characters" spellcheck="false"
+                   placeholder="XXXX-XXXX">
+            <button id="btn-reprendre" class="btn" type="submit">Reprendre</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Panneau Mode Dossier local -->
+      <div id="panel-local" class="panel-mode" hidden>
+        <p class="note-mode">
+          Chargez directement votre dossier de vidéos (<code>.mp4</code>, <code>.mov</code>, <code>.webm</code>) depuis votre ordinateur.
+          Aucun fichier n'est envoyé sur Internet : vos votes restent sur cet appareil et peuvent être exportés en CSV / JSON.
+        </p>
+        <label id="zone-depot" class="zone-depot" for="input-dossier">
+          <svg class="icone-depot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            <line x1="12" y1="11" x2="12" y2="17"></line>
+            <polyline points="9 14 12 11 15 14"></polyline>
+          </svg>
+          <span class="depot-titre">Sélectionner un dossier de vidéos</span>
+          <span class="depot-sous-titre">Compatible avec votre dossier <code>tri des vidéos_</code></span>
+          <input id="input-dossier" type="file" webkitdirectory directory multiple accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden>
+        </label>
+
+        <div class="actions-secondaires-local">
+          <label class="lien-fichiers" for="input-fichiers">
+            Ou choisir plusieurs fichiers individuels…
+            <input id="input-fichiers" type="file" multiple accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v" hidden>
+          </label>
+        </div>
+
+        <div id="resume-local" class="resume-local" hidden>
+          <div class="resume-local-infos">
+            <strong id="local-nb-videos">0 vidéos détectées</strong>
+            <span id="local-detail-videos" class="texte-doux"></span>
+          </div>
+          <button id="btn-lancer-local" class="btn btn-principal" type="button">
+            Lancer l'évaluation locale
+          </button>
+          <button id="btn-export-local-partiel" class="btn" type="button" hidden>
+            Exporter les votes locaux (CSV)
+          </button>
+          <button id="btn-reinitialiser-local" class="btn btn-discret" type="button" hidden>
+            Effacer les votes locaux sauvegardés
+          </button>
+        </div>
+      </div>
+
+      <!-- Panneau Mode Démo -->
+      <div id="panel-demo" class="panel-mode" hidden>
+        <p class="note-mode">
+          Testez immédiatement toute l'interface sur 3 extraits synthétiques reproduisant les formats réels de l'étude
+          (<strong>9:16 portrait</strong>, <strong>4:3</strong> et <strong>20:9 panoramique</strong>), sans configuration.
+        </p>
+        <button id="btn-lancer-demo" class="btn btn-principal" type="button">
+          Lancer la démo interactive (3 vidéos)
+        </button>
+      </div>
+
+      <p id="erreur-accueil" class="erreur" role="alert" hidden></p>
+      <div id="actions-secours" class="actions-secours" hidden>
+        <button id="btn-basculer-local" class="btn btn-compact" type="button">Tester avec mon dossier local</button>
+        <button id="btn-basculer-demo" class="btn btn-compact" type="button">Lancer la démo</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== ÉCRAN 2 : CODE DE REPRISE ===================== -->
+  <section id="ecran-code" class="ecran ecran-carte" hidden>
+    <div class="carte">
+      <h2>Votre code de reprise</h2>
+      <p class="intro">
+        Notez ce code (photo, papier, message à vous-même…). Il vous permettra de
+        reprendre exactement là où vous vous êtes arrêté(e).
+      </p>
+      <div id="code-affiche" class="code-gros" aria-label="Code de reprise">----</div>
+      <div class="groupe-boutons-code">
+        <button id="btn-copier" class="btn" type="button">Copier le code</button>
+        <button id="btn-continuer" class="btn btn-principal" type="button">J'ai noté mon code, commencer</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== ÉCRAN 3 : VOTE ===================== -->
+  <section id="ecran-vote" class="ecran ecran-vote" hidden>
+    <header class="entete">
+      <div class="progression">
+        <div class="progression-meta">
+          <span id="progression-texte" class="mono-num">0 / 0 évaluées</span>
+          <span id="progression-pourcent" class="progression-pourcent mono-num">0 %</span>
+        </div>
+        <div class="barre" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progression-aria">
+          <div id="progression-barre"></div>
+        </div>
+      </div>
+
+      <div class="outils">
+        <button id="btn-code-rappel" class="code-rappel" type="button" title="Cliquer pour copier votre code de reprise">
+          <span class="code-label">Code</span>
+          <strong id="code-rappel">----</strong>
+        </button>
+        <span id="badge-source-vote" class="badge-mini" hidden></span>
+        <button id="btn-pause" class="btn-mini" type="button" title="Lecture / Pause (Espace)" aria-label="Lecture ou pause">
+          <svg id="icone-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+          <svg id="icone-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><polygon points="6,4 20,12 6,20"></polygon></svg>
+        </button>
+        <button id="btn-son" class="btn-mini" type="button" title="Activer / couper le son (M)" aria-label="Activer ou couper le son">
+          <svg id="icone-son-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          <svg id="icone-son-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
+        </button>
+        <button id="btn-recharger" class="btn-mini" type="button" title="Recharger la vidéo (R)" aria-label="Recharger la vidéo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+        </button>
+        <button id="btn-quitter" class="btn-mini btn-mini-texte" type="button" title="Quitter (vous pourrez reprendre avec votre code)">Quitter</button>
+      </div>
+    </header>
+
+    <!-- DEUX lecteurs superposés : un visible, un caché qui précharge la vidéo suivante -->
+    <div class="scene" id="scene">
+      <video id="video-a" class="lecteur visible" playsinline loop preload="auto"></video>
+      <video id="video-b" class="lecteur" playsinline loop preload="auto"></video>
+
+      <!-- Indicateur discret au clic pause/lecture -->
+      <div id="indicateur-pause" class="indicateur-pause" hidden aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"></polygon></svg>
+      </div>
+
+      <!-- Barre de lecture fine en bas du lecteur -->
+      <div class="barre-video-wrap" id="barre-video-wrap" title="Cliquer pour avancer ou reculer dans la vidéo">
+        <span id="video-info-format" class="video-meta-badge" hidden></span>
+        <div class="barre-video-piste" id="barre-video-piste">
+          <div id="barre-video-progres" class="barre-video-progres"></div>
+        </div>
+        <span id="video-temps" class="video-temps mono-num">0:00 / 0:00</span>
+      </div>
+
+      <div id="chargement" class="chargement" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Chargement…</span>
+      </div>
+    </div>
+
+    <div class="votes">
+      <button id="btn-non" class="btn-vote vote-non" type="button" data-points="0">
+        <span class="vote-haut">
+          <svg class="icone-vote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"></path><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"></path></svg>
+          <span class="vote-titre">Je n'aime pas</span>
+        </span>
+        <small>0 pt · <kbd>1</kbd></small>
+      </button>
+
+      <button id="btn-neutre" class="btn-vote vote-neutre" type="button" data-points="1">
+        <span class="vote-haut">
+          <svg class="icone-vote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><line x1="8.5" y1="14.5" x2="15.5" y2="14.5"></line><circle cx="9" cy="10" r="0.8" fill="currentColor"></circle><circle cx="15" cy="10" r="0.8" fill="currentColor"></circle></svg>
+          <span class="vote-titre">Neutre</span>
+        </span>
+        <small>+1 pt · <kbd>2</kbd></small>
+      </button>
+
+      <button id="btn-aime" class="btn-vote vote-aime" type="button" data-points="2">
+        <span class="vote-haut">
+          <svg class="icone-vote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>
+          <span class="vote-titre">J'aime</span>
+        </span>
+        <small>+2 pts · <kbd>3</kbd></small>
+      </button>
+
+      <button id="btn-favori" class="btn-vote vote-favori" type="button" data-points="4">
+        <span class="vote-haut">
+          <svg class="icone-vote" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+          <span class="vote-titre">Mon Favori</span>
+        </span>
+        <small id="favoris-texte">+4 pts · 20 restants · <kbd>4</kbd></small>
+      </button>
+    </div>
+
+    <p class="legende-clavier">
+      Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger
+    </p>
+  </section>
+
+  <!-- ===================== ÉCRAN 4 : FIN ===================== -->
+  <section id="ecran-fin" class="ecran ecran-carte" hidden>
+    <div class="carte carte-fin">
+      <div class="fin-icone" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+      </div>
+      <h2>Merci !</h2>
+      <p class="intro">Vous avez évalué toutes les vidéos de cette session. Votre participation est terminée.</p>
+      <p id="fin-statut" class="statut-fin">Enregistrement de vos derniers votes…</p>
+      <p class="intro petit">Votre code de reprise : <strong id="fin-code" class="mono-num">----</strong></p>
+
+      <!-- Résumé des votes de la session (affiché en mode local / démo ou si votes en session) -->
+      <div id="fin-stats" class="fin-stats" hidden>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-non">0</span><span class="stat-lib">Pas aimé (0)</span></div>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-neutre">0</span><span class="stat-lib">Neutre (+1)</span></div>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-aime">0</span><span class="stat-lib">Aimé (+2)</span></div>
+        <div class="stat-item stat-item-fav"><span class="stat-val mono-num" id="stat-fav">0</span><span class="stat-lib">Favoris (+4)</span></div>
+      </div>
+
+      <!-- Export & classement (mode local / démo) -->
+      <div id="fin-exports" class="fin-exports" hidden>
+        <div class="exports-actions">
+          <button id="btn-export-csv" class="btn btn-principal" type="button">Exporter le classement (CSV)</button>
+          <button id="btn-export-top85" class="btn" type="button">Exporter le Top 85 (CSV)</button>
+          <button id="btn-export-json" class="btn" type="button">Exporter en JSON</button>
+        </div>
+        <div id="fin-classement" class="fin-classement"></div>
+      </div>
+
+      <button id="btn-retour-accueil" class="btn btn-discret" type="button">Retour à l'accueil</button>
+    </div>
+  </section>
+
+  <!-- Pied de page discret avec mention transparente de l'IA -->
+  <footer class="pied-page">
+    <span>Projet d'évaluation de vidéos · Conçu et développé avec l'assistance de l'IA · Hébergé sur GitHub Pages</span>
+  </footer>
+
+  <!-- Petit message temporaire (toast) -->
+  <div id="toast" class="toast" role="status" hidden></div>
+</main>
+
+<!-- Bibliothèque Supabase (CDN) : crée l'objet global window.supabase -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Notre code -->
+<script src="app.js"></script>
+</body>
+</html>
