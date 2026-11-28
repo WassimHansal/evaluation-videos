@@ -1,43 +1,44 @@
-# Évaluation de vidéos
+# Évaluation de vidéos (Phase 1 + Phase 2 automatique)
 
-Application web légère (HTML / CSS / JavaScript purs) permettant d'évaluer rapidement une grande collection de vidéos courtes (~750 à 850 clips) dans un ordre aléatoire, avec **code de reprise** (`XXXX-XXXX`), **quota de 20 favoris**, **double lecteur vidéo préchargé** (transitions instantanées) et **raccourcis clavier**.
+Application web légère (HTML / CSS / JavaScript purs) permettant d'évaluer une collection de vidéos courtes en **2 étapes automatiques**, avec **code de reprise** (`XXXX-XXXX`), **double lecteur vidéo préchargé** (transitions instantanées) et **stockage complet dans Supabase** prêt pour l'analyse statistique.
 
-> **Mention transparente sur l'utilisation de l'IA** : la conception, le développement du site (interface, logique hybride, script de préparation) et sa publication sur GitHub Pages ont été réalisés avec l'assistance de l'intelligence artificielle.
+> **Mention transparente sur l'utilisation de l'IA** : la conception, le développement du site (interface, logique hybride, schéma SQL Phase 1 / Phase 2 automatique) et sa publication sur GitHub Pages ont été réalisés avec l'assistance de l'intelligence artificielle.
 
 ## Accès en ligne (GitHub Pages)
 
 - **Site publié** : https://wassimhansal.github.io/evaluation-videos/
 
-## Fonctionnement en mode hybride
+## Déroulé en 2 phases (activation automatique)
 
-Le site propose 3 modes directement accessibles depuis l'écran d'accueil :
-
-1. **Étude (Supabase)** — Mode production connecté au projet Supabase (`supabase_schema.sql`).
-   - Tirage aléatoire côté base de données sans jamais reproposer une vidéo déjà notée.
+1. **Phase 1 — Tri rapide (`0 / +1 / +2 / +4 Favori`)**
    - Barème : `0` (Je n'aime pas), `+1` (Neutre), `+2` (J'aime), `+4` (Mon Favori, plafonné à 20 côté SQL).
-   - File d'envoi résiliente en cas de coupure réseau.
-2. **Dossier local** — Mode 100 % autonome directement dans le navigateur.
-   - Permet de sélectionner directement le dossier local `tri des vidéos_` (`.mp4`, `.mov`, `.webm`) sans rien envoyer sur Internet.
-   - Sauvegarde locale de l'avancement dans `localStorage` + **export du classement complet (CSV / JSON)** et **export du Top 85 (CSV)**.
-3. **Démo rapide** — 3 clips synthétiques intégrés (`demo/`) reproduisant les 3 formats réellement présents dans le jeu de vidéos (**9:16 portrait**, **4:3**, **20:9 panoramique**) pour tester immédiatement toute l'interface.
+   - Tirage aléatoire sans doublon pour chaque participant.
+2. **Phase 2 — Notation fine (`1 à 100`) sur le Top 10 % (automatique)**
+   - Dès que **toutes les vidéos actives ont reçu au moins 8 votes** (soit au moins 8 participants complets), PostgreSQL sélectionne et fige **automatiquement** le **Top 10 %** (86 vidéos sur 854, classées par moyenne de points, puis favoris, puis total).
+   - Le site bascule automatiquement les participants sur la **Phase 2** avec une **échelle de 1 à 100** (curseur, saisie directe, raccourcis `10 / 25 / 50 / 75 / 90 / 100` et touches `←`/`→` + `Entrée`).
+   - *(Option admin dans le SQL Editor si besoin : `select public.activer_phase2(8, 0.10, true);` permet aussi de déclencher manuellement la Phase 2 sur les seules vidéos ayant déjà ≥ 8 votes.)*
+
+## Base de données prête pour l'analyse (Supabase)
+
+Toutes les données brutes et agrégées sont stockées dans PostgreSQL et exportables en **CSV** en 1 clic depuis Supabase (`Table Editor` ou `SQL Editor`) pour Python (`pandas`), R, Excel ou SPSS :
+
+| Vue SQL | Contenu |
+|---|---|
+| `public.etat_etude` | État global (phase active, nb de participants complets, vidéos ≥ 8 votes, nb de vidéos en Phase 2) |
+| `public.classement_phase1` | Classement Phase 1 (nb votes, moyenne, écart-type, détail `0/1/2/4`, éligibilité, sélection Phase 2) |
+| `public.classement_phase2` | Classement Phase 2 sur le Top 10 % (moyenne `/100`, médiane, écart-type, min, max, rang) |
+| `public.export_analyse_votes` | **Table plate « tidy data »** (1 ligne = 1 vote, Phase 1 + Phase 2 réunies) |
+| `public.export_analyse_videos` | **Synthèse par vidéo** (1 ligne = 1 vidéo, colonnes Phase 1 + Phase 2 côte à côte) |
+| `public.suivi_utilisateurs` | Progression de chaque participant (`code_reprise`, votes Phase 1, favoris, votes Phase 2, moyenne) |
+
+## Mode hybride
+
+- **Étude (Supabase)** : mode production multi-participants.
+- **Dossier local** : lecture directe d'un dossier vidéo sur PC (`.mp4`, `.mov`, `.webm`) avec sauvegarde locale et exports CSV / Top 10 % / JSON.
+- **Démo rapide** : boutons dédiés pour tester immédiatement la **Phase 1 (0–4 pts)** et la **Phase 2 (échelle 1–100)** sur 3 clips synthétiques (`9:16`, `4:3`, `20:9`).
 
 ## Raccourcis clavier
 
-- `1` : Je n'aime pas (0 pt)
-- `2` : Neutre (+1 pt)
-- `3` : J'aime (+2 pts)
-- `4` : Mon Favori (+4 pts)
-- `Espace` : Lecture / Pause
-- `M` : Couper / réactiver le son
-- `R` : Recharger la vidéo en cours
-
-## Mise en route Supabase (étude multi-participants)
-
-1. Dans **Supabase → SQL Editor → New query**, collez et exécutez l'intégralité de [`supabase_schema.sql`](./supabase_schema.sql).
-2. Hébergez vos vidéos (Scaleway Object Storage ou Cloudflare R2).
-   - *Astuce importante* : le dossier contient des fichiers `.mov` (H.264/AAC) en plus des `.mp4`. Utilisez [`scripts/prepare_et_generer_sql.ps1`](./scripts/prepare_et_generer_sql.ps1) avec `-RemuxMov` pour les remuxer sans perte en `.mp4` (`+faststart`) et générer automatiquement le fichier SQL d'insertion exact :
-   ```powershell
-   .\scripts\prepare_et_generer_sql.ps1 -BaseUrl "https://VOTRE-BUCKET.s3.fr-par.scw.cloud/videos" -RemuxMov
-   ```
-3. Exécutez le fichier `supabase_insert_videos.sql` généré dans le **SQL Editor** de Supabase.
-4. Pour la **Phase 2 (Top 85)**, utilisez la vue SQL `public.classement_phase1`.
+- **Phase 1** : `1` (0 pt), `2` (+1 pt), `3` (+2 pts), `4` (+4 Favori)
+- **Phase 2** : `←` / `→` (±1), `Shift + ←` / `→` (±10), `Entrée` (valider la note)
+- **Lecteur** : `Espace` (pause), `M` (son), `R` (recharger)

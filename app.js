@@ -1,16 +1,17 @@
 /* =====================================================================
-   app.js – Logique complète (mode hybride : Supabase + Dossier local + Démo)
+   app.js – Logique complète (Phase 1 + Phase 2 automatique 1–100)
+   Mode hybride : Supabase + Dossier local + Démo
    ---------------------------------------------------------------------
    Sommaire :
      1. CONFIGURATION            (clés publiques Supabase & paramètres)
      2. ÉTAT DE L'APPLICATION    (variables partagées)
-     3. OUTILS                   (helpers UI, formatage, stockage local)
-     4. COMMUNICATION SUPABASE   (appels aux 4 fonctions SQL RPC)
-     5. MOTEUR LOCAL & DÉMO      (dossier PC / démo intégrée + exports CSV/JSON)
+     3. OUTILS                   (helpers UI, échelle 1–100, stockage local)
+     4. COMMUNICATION SUPABASE   (appels aux 5 fonctions SQL RPC)
+     5. MOTEUR LOCAL & DÉMO      (dossier PC / démo Phase 1 & 2 + exports)
      6. LECTEUR VIDÉO            (double lecteur préchargé + timeline + pause)
      7. FILE D'ATTENTE DES VIDÉOS
-     8. VOTES                    (envoi fiable avec nouvelles tentatives)
-     9. ÉCRANS ET SESSION        (accueil, reprise, fin)
+     8. VOTES PHASE 1 & PHASE 2  (envoi fiable avec nouvelles tentatives)
+     9. ÉCRANS ET SESSION        (accueil, reprise, transition Phase 2, fin)
     10. DÉMARRAGE
    ===================================================================== */
 
@@ -20,17 +21,15 @@
    1. CONFIGURATION
    Clé PUBLIQUE Supabase ("publishable" / "anon") : conçue pour être
    exposée côté navigateur. Les tables restent verrouillées par RLS et
-   seules les 4 fonctions SQL (creer_session, reprendre_session,
-   tirer_videos, enregistrer_vote) sont accessibles.
+   seules les 5 fonctions SQL publiques sont accessibles.
    --------------------------------------------------------------------- */
 const SUPABASE_URL = "https://memrayhvcmezjioxptot.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_PqZ-zwWfGEFODOEyd6EfTg_u3Z9HTvh";
 
-// Nombre de vidéos gardées d'avance en mémoire : 1 en cours + 2 à venir.
 const TAILLE_FILE = 3;
 const QUOTA_FAVORIS_INIT = 20;
+const NOTE_P2_DEFAUT = 50;
 
-// Clés localStorage
 const CLE_STOCKAGE_CODE = "evaluation_videos_code";
 const CLE_STOCKAGE_LOCAL = "evaluation_videos_session_locale_v1";
 
@@ -45,32 +44,41 @@ const CLIPS_DEMO = [
    2. ÉTAT DE L'APPLICATION
    --------------------------------------------------------------------- */
 const etat = {
-  mode: "supabase",    // "supabase" | "local" | "demo"
-  code: "",            // code de reprise de l'utilisateur
+  mode: "supabase",     // "supabase" | "local" | "demo"
+  phase: 1,             // 1 (0/1/2/4 pts) | 2 (échelle 1 à 100 sur Top 10 %)
+  phase2Active: false,  // true dès que le seuil automatique (>= 8 votes/vidéo) est atteint
+  code: "",
   favoris: QUOTA_FAVORIS_INIT,
   total: 0,
   restantes: 0,
+  totalPhase1: 0,
+  totalPhase2: 0,
+  minParticipantsP2: 8,
+  participantsComplets: 0,
+  videosPretesP2: 0,
+  noteP2Courante: NOTE_P2_DEFAUT,
   sonCoupe: false,
   enPause: false,
-  stats: { 0: 0, 1: 0, 2: 0, 4: 0 }
+  stats: { 0: 0, 1: 0, 2: 0, 4: 0 },
+  notesP2Session: []
 };
 
-let file = [];                  // [{id, url, nom, fileObj?}, ...] ; file[0] = vidéo affichée
+let file = [];                  // [{id, url, nom, fileObj?}, ...]
 let serveurEpuise = false;
 let promesseRemplissage = null;
-let votesEnAttente = [];
+let votesEnAttente = [];        // [{ phase, video_id, valeur, tentatives }]
 let promesseEnvoi = null;
 let verrouVote = false;
 let lecteurPret = false;
-let actif = 0;                  // index du lecteur visible (0 ou 1)
+let actif = 0;
 let timerToast = null;
 let derniereSession = null;
 
 // État dédié aux modes Local & Démo
-let fichiersLocaux = [];        // fichiers sélectionnés depuis le PC
-let reserveLocale = [];         // file mélangée des vidéos pas encore notées (local/démo)
-let votesLocaux = {};           // { [cleVideo]: { nom, points, date } }
-const urlsObjetActives = new Map(); // slot -> blob URL à libérer proprement
+let fichiersLocaux = [];
+let reserveLocale = [];
+let votesLocaux = {};           // { [cleVideo]: { nom, valeur, phase, date } }
+const urlsObjetActives = new Map();
 
 /* ---------------------------------------------------------------------
    3. OUTILS
@@ -115,6 +123,12 @@ function formaterTemps(sec) {
   return m + ":" + String(s).padStart(2, "0");
 }
 
+function bornerNoteP2(val) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return NOTE_P2_DEFAUT;
+  return Math.max(1, Math.min(100, n));
+}
+
 function sauverCode(code) {
   try { localStorage.setItem(CLE_STOCKAGE_CODE, code); } catch (e) { /* ignoré */ }
 }
@@ -138,6 +152,42 @@ function genererCodeLocal(prefixe) {
     fin += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
   return prefixe + "-" + fin;
+}
+
+function majInterfacePhase() {
+  const estP2 = etat.phase === 2;
+  $("votes-phase1").hidden = estP2;
+  $("votes-phase2").hidden = !estP2;
+
+  const badge = $("badge-phase-vote");
+  badge.textContent = estP2 ? "Phase 2 · Top 10 %" : "Phase 1";
+  badge.classList.toggle("phase-2", estP2);
+
+  $("legende-clavier").innerHTML = estP2
+    ? "Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> ajuster · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±10 · <kbd>Entrée</kbd> valider · <kbd>Espace</kbd> pause · <kbd>M</kbd> son"
+    : "Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger";
+}
+
+function majNoteP2(val) {
+  const note = bornerNoteP2(val);
+  etat.noteP2Courante = note;
+
+  $("note-p2-slider").value = String(note);
+  if (document.activeElement !== $("note-p2-input")) {
+    $("note-p2-input").value = String(note);
+  }
+  $("valider-p2-valeur").textContent = note + " / 100";
+
+  const bloc = $("p2-score-bloc");
+  bloc.classList.remove("score-bas", "score-moyen", "score-bon", "score-top");
+  if (note < 35) bloc.classList.add("score-bas");
+  else if (note < 65) bloc.classList.add("score-moyen");
+  else if (note < 85) bloc.classList.add("score-bon");
+  else bloc.classList.add("score-top");
+
+  for (const btn of document.querySelectorAll(".btn-preset")) {
+    btn.classList.toggle("actif", Number(btn.dataset.note) === note);
+  }
 }
 
 function majCompteurs() {
@@ -221,17 +271,22 @@ function sauverSessionLocaleStockee() {
       votes: votesLocaux,
       maj: new Date().toISOString()
     }));
-  } catch (e) { /* quota dépassé éventuel */ }
+  } catch (e) { /* ignoré */ }
+}
+
+function valeurVoteLocal(v) {
+  return typeof v.valeur === "number" ? v.valeur : Number(v.points || 0);
 }
 
 function compterFavorisUtilises(votesMap) {
-  return Object.values(votesMap).filter((v) => v.points === 4).length;
+  return Object.values(votesMap).filter((v) => (v.phase || 1) === 1 && valeurVoteLocal(v) === 4).length;
 }
 
 function calculerStatsDepuisVotes(votesMap) {
   const s = { 0: 0, 1: 0, 2: 0, 4: 0 };
   for (const v of Object.values(votesMap)) {
-    if (v.points in s) s[v.points]++;
+    const val = valeurVoteLocal(v);
+    if ((v.phase || 1) === 1 && val in s) s[val]++;
   }
   return s;
 }
@@ -298,24 +353,30 @@ function demarrerModeLocal() {
   const favUtilises = compterFavorisUtilises(votesLocaux);
 
   etat.stats = calculerStatsDepuisVotes(votesLocaux);
+  etat.notesP2Session = [];
   sauverSessionLocaleStockee();
 
   demarrer({
     code_reprise: codeLocal,
+    phase_active: 1,
+    phase2_active: false,
     favoris_restants: Math.max(0, QUOTA_FAVORIS_INIT - favUtilises),
     total_videos: fichiersLocaux.length,
     restantes: reserveLocale.length
   });
 }
 
-function demarrerModeDemo() {
+function demarrerModeDemo(phase = 1) {
   etat.mode = "demo";
   votesLocaux = {};
   reserveLocale = melangerTableau(CLIPS_DEMO.map((c) => ({ ...c })));
   etat.stats = { 0: 0, 1: 0, 2: 0, 4: 0 };
+  etat.notesP2Session = [];
 
   demarrer({
-    code_reprise: genererCodeLocal("DEMO"),
+    code_reprise: genererCodeLocal(phase === 2 ? "DMP2" : "DEMO"),
+    phase_active: phase,
+    phase2_active: phase === 2,
     favoris_restants: QUOTA_FAVORIS_INIT,
     total_videos: CLIPS_DEMO.length,
     restantes: CLIPS_DEMO.length
@@ -324,13 +385,18 @@ function demarrerModeDemo() {
 
 function obtenirClassementLocal() {
   return Object.entries(votesLocaux)
-    .map(([cle, v]) => ({
-      nom: v.nom || cle,
-      points: v.points,
-      favori: v.points === 4 ? "Oui" : "Non",
-      date: v.date || ""
-    }))
-    .sort((a, b) => b.points - a.points || a.nom.localeCompare(b.nom, "fr", { numeric: true }));
+    .map(([cle, v]) => {
+      const val = valeurVoteLocal(v);
+      const phase = v.phase || 1;
+      return {
+        nom: v.nom || cle,
+        phase: phase,
+        valeur: val,
+        favori: phase === 1 && val === 4 ? "Oui" : "Non",
+        date: v.date || ""
+      };
+    })
+    .sort((a, b) => b.valeur - a.valeur || a.nom.localeCompare(b.nom, "fr", { numeric: true }));
 }
 
 function telechargerFichier(nom, contenu, mime) {
@@ -345,18 +411,21 @@ function telechargerFichier(nom, contenu, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exporterCSV(limite = 0) {
+function exporterCSV(pourcentTop = 0) {
   const lignes = obtenirClassementLocal();
+  const limite = pourcentTop > 0 ? Math.max(1, Math.ceil(lignes.length * pourcentTop)) : 0;
   const subset = limite > 0 ? lignes.slice(0, limite) : lignes;
-  const entete = "rang;fichier;points;favori;date";
+  const estP2 = subset.length > 0 && subset[0].phase === 2;
+  const entete = estP2 ? "rang;fichier;phase;note_sur_100;date" : "rang;fichier;phase;points;favori;date";
   const corps = subset.map((item, i) => {
     const nomEchappe = '"' + String(item.nom).replace(/"/g, '""') + '"';
-    return [i + 1, nomEchappe, item.points, item.favori, item.date].join(";");
+    return estP2
+      ? [i + 1, nomEchappe, item.phase, item.valeur, item.date].join(";")
+      : [i + 1, nomEchappe, item.phase, item.valeur, item.favori, item.date].join(";");
   });
-  // BOM UTF-8 pour ouverture propre dans Excel français
   const csv = "\uFEFF" + [entete, ...corps].join("\n");
   const nomFichier = limite > 0
-    ? "top_" + limite + "_videos_" + etat.code + ".csv"
+    ? "top_10_pourcent_videos_" + etat.code + ".csv"
     : "classement_videos_" + etat.code + ".csv";
   telechargerFichier(nomFichier, csv, "text/csv;charset=utf-8");
   toast("Export CSV téléchargé (" + subset.length + " lignes).");
@@ -366,6 +435,7 @@ function exporterJSON() {
   const payload = {
     code_session: etat.code,
     mode: etat.mode,
+    phase: etat.phase,
     date_export: new Date().toISOString(),
     total_votes: Object.keys(votesLocaux).length,
     classement: obtenirClassementLocal()
@@ -499,6 +569,7 @@ function initialiserLecteur() {
   $("barre-video-progres").style.width = "0%";
   $("video-temps").textContent = "0:00 / 0:00";
   $("video-info-format").hidden = true;
+  if (etat.phase === 2) majNoteP2(NOTE_P2_DEFAUT);
   jouer(slots[0]);
   lecteurPret = true;
   synchroniserPrechargement();
@@ -516,6 +587,7 @@ function passerALaSuivante() {
   nouveau.classList.add("visible");
   try { nouveau.currentTime = 0; } catch (e) { /* pas encore chargé */ }
   $("barre-video-progres").style.width = "0%";
+  if (etat.phase === 2) majNoteP2(NOTE_P2_DEFAUT);
   majBadgeFormatVideo(nouveau);
   majBarreTempsVideo();
   jouer(nouveau);
@@ -527,7 +599,6 @@ function passerALaSuivante() {
    7. FILE D'ATTENTE DES VIDÉOS
    --------------------------------------------------------------------- */
 function remplirFile() {
-  // Modes Local & Démo : tirage instantané depuis reserveLocale
   if (etat.mode !== "supabase") {
     while (file.length < TAILLE_FILE && reserveLocale.length > 0) {
       file.push(reserveLocale.shift());
@@ -537,13 +608,14 @@ function remplirFile() {
     return Promise.resolve();
   }
 
-  // Mode Supabase : tirage côté serveur via RPC tirer_videos
   if (!promesseRemplissage) {
     promesseRemplissage = (async () => {
       try {
         while (file.length < TAILLE_FILE && !serveurEpuise) {
           const demande = TAILLE_FILE - file.length;
-          const exclure = file.map((v) => v.id).concat(votesEnAttente.map((v) => v.video_id));
+          const exclure = file.map((v) => v.id).concat(
+            votesEnAttente.filter((v) => v.phase === etat.phase).map((v) => v.video_id)
+          );
 
           const lignes = await rpc("tirer_videos", {
             p_code: etat.code,
@@ -581,42 +653,51 @@ function sessionInvalide() {
 }
 
 /* ---------------------------------------------------------------------
-   8. VOTES
+   8. VOTES (Phase 1 : 0/1/2/4 pts ; Phase 2 : note de 1 à 100)
    --------------------------------------------------------------------- */
-async function voter(points) {
+async function soumettreEvaluation(valeur) {
   if (verrouVote || file.length === 0 || $("ecran-vote").hidden) return;
-  if (points === 4 && etat.favoris <= 0) return;
+
+  const estP2 = etat.phase === 2;
+  if (!estP2 && valeur === 4 && etat.favoris <= 0) return;
+
+  const valPropre = estP2 ? bornerNoteP2(valeur) : Number(valeur);
 
   verrouVote = true;
   setTimeout(() => { verrouVote = false; }, 260);
-  animerBoutonVote(points);
+  if (!estP2) animerBoutonVote(valPropre);
 
   const video = file.shift();
-  if (points === 4) etat.favoris = Math.max(0, etat.favoris - 1);
+  if (!estP2 && valPropre === 4) etat.favoris = Math.max(0, etat.favoris - 1);
   etat.restantes = Math.max(0, etat.restantes - 1);
-  if (points in etat.stats) etat.stats[points]++;
+
+  if (estP2) {
+    etat.notesP2Session.push(valPropre);
+  } else if (valPropre in etat.stats) {
+    etat.stats[valPropre]++;
+  }
   majCompteurs();
 
   if (etat.mode === "supabase") {
-    votesEnAttente.push({ video_id: video.id, points: points, tentatives: 0 });
+    votesEnAttente.push({
+      phase: etat.phase,
+      video_id: video.id,
+      valeur: valPropre,
+      tentatives: 0
+    });
     traiterVotes();
   } else {
     votesLocaux[video.id] = {
       nom: video.nom || String(video.id),
-      points: points,
+      phase: etat.phase,
+      valeur: valPropre,
       date: new Date().toISOString()
     };
     sauverSessionLocaleStockee();
   }
 
   if (file.length === 0 && serveurEpuise) {
-    montrerFin();
-    if (etat.mode === "supabase") await traiterVotes();
-    $("fin-statut").textContent = etat.mode === "supabase"
-      ? "✅ Tous vos votes sont enregistrés dans Supabase."
-      : etat.mode === "local"
-        ? "✅ Tous vos votes sont enregistrés localement. Vous pouvez exporter le classement ci-dessous."
-        : "✅ Démo terminée ! Vous pouvez tester l'export CSV ou passer sur votre dossier local / Supabase.";
+    await finaliserEtape();
     return;
   }
 
@@ -629,15 +710,34 @@ async function voter(points) {
     }
     $("chargement").hidden = true;
     if (file.length === 0) {
-      montrerFin();
-      if (etat.mode === "supabase") await traiterVotes();
-      $("fin-statut").textContent = "✅ Tous vos votes sont enregistrés.";
+      await finaliserEtape();
       return;
     }
   }
 
   passerALaSuivante();
   remplirFile();
+}
+
+async function finaliserEtape() {
+  montrerFin();
+  if (etat.mode === "supabase") {
+    await traiterVotes();
+    // Rafraîchit l'état serveur (vérifie si ce dernier vote vient d'activer la Phase 2 !)
+    try {
+      const maj = await rpc("reprendre_session", { p_code: etat.code });
+      appliquerMetadonneesSession(maj);
+      majBlocPhase2Fin();
+    } catch (e) { /* on conserve le dernier état connu */ }
+
+    $("fin-statut").textContent = "✅ Tous vos votes sont enregistrés dans Supabase.";
+  } else if (etat.mode === "local") {
+    $("fin-statut").textContent = "✅ Tous vos votes sont enregistrés localement. Vous pouvez exporter le classement ci-dessous.";
+  } else {
+    $("fin-statut").textContent = etat.phase === 2
+      ? "✅ Démo Phase 2 (1 à 100) terminée ! Testez l'export CSV ou basculez en mode Étude."
+      : "✅ Démo Phase 1 terminée ! Vous pouvez aussi tester la Phase 2 (1 à 100) depuis l'accueil.";
+  }
 }
 
 function traiterVotes() {
@@ -652,20 +752,38 @@ async function boucleEnvoi() {
   while (votesEnAttente.length > 0) {
     const vote = votesEnAttente[0];
     try {
-      const reponse = await rpc("enregistrer_vote", {
-        p_code: etat.code,
-        p_video_id: vote.video_id,
-        p_points: vote.points
-      });
+      let reponse;
+      if (vote.phase === 2) {
+        reponse = await rpc("enregistrer_vote_phase2", {
+          p_code: etat.code,
+          p_video_id: vote.video_id,
+          p_note: vote.valeur
+        });
+      } else {
+        reponse = await rpc("enregistrer_vote", {
+          p_code: etat.code,
+          p_video_id: vote.video_id,
+          p_points: vote.valeur
+        });
+      }
       votesEnAttente.shift();
       statutEnvoi("");
-      synchroniserFavoris(reponse);
+
+      if (vote.phase === 1) {
+        synchroniserFavoris(reponse);
+        if (reponse && reponse.phase2_active) {
+          etat.phase2Active = true;
+          if (typeof reponse.nb_videos_phase2 === "number") {
+            etat.totalPhase2 = reponse.nb_videos_phase2;
+          }
+        }
+      }
 
     } catch (e) {
       const msg = messageErreur(e);
 
-      if (msg.includes("FAVORIS_EPUISES")) {
-        vote.points = 2;
+      if (vote.phase === 1 && msg.includes("FAVORIS_EPUISES")) {
+        vote.valeur = 2;
         etat.favoris = 0;
         majCompteurs();
         toast("Quota de favoris atteint : ce vote a été enregistré comme « J'aime ».", 6000);
@@ -695,7 +813,7 @@ async function boucleEnvoi() {
 
 function synchroniserFavoris(reponse) {
   if (!reponse || typeof reponse.favoris_restants !== "number") return;
-  const enAttente = votesEnAttente.filter((v) => v.points === 4).length;
+  const enAttente = votesEnAttente.filter((v) => v.phase === 1 && v.valeur === 4).length;
   etat.favoris = Math.max(0, reponse.favoris_restants - enAttente);
   majCompteurs();
 }
@@ -703,6 +821,47 @@ function synchroniserFavoris(reponse) {
 /* ---------------------------------------------------------------------
    9. ÉCRANS ET SESSION
    --------------------------------------------------------------------- */
+function appliquerMetadonneesSession(session) {
+  if (!session) return;
+  if (typeof session.phase2_active === "boolean") etat.phase2Active = session.phase2_active;
+  if (typeof session.total_phase1 === "number") etat.totalPhase1 = session.total_phase1;
+  if (typeof session.total_phase2 === "number") etat.totalPhase2 = session.total_phase2;
+  if (typeof session.min_participants_phase2 === "number") etat.minParticipantsP2 = session.min_participants_phase2;
+  if (typeof session.participants_complets === "number") etat.participantsComplets = session.participants_complets;
+  if (typeof session.videos_pretes_phase2 === "number") etat.videosPretesP2 = session.videos_pretes_phase2;
+}
+
+function majBlocPhase2Fin() {
+  const bloc = $("fin-phase2-bloc");
+  const btnP2 = $("btn-passer-phase2");
+  if (etat.mode !== "supabase" || etat.phase === 2) {
+    bloc.hidden = true;
+    return;
+  }
+
+  bloc.hidden = false;
+  if (etat.phase2Active) {
+    bloc.classList.add("ouverte");
+    $("fin-phase2-titre").textContent = "La Phase 2 (Top 10 %, note 1 à 100) est ouverte !";
+    $("fin-phase2-texte").textContent =
+      "Le seuil de " + etat.minParticipantsP2 + " participants a été atteint automatiquement. " +
+      (etat.totalPhase2 ? etat.totalPhase2 + " vidéos sélectionnées vous attendent pour la notation sur 100." : "Les vidéos sélectionnées vous attendent pour la notation sur 100.");
+    btnP2.hidden = false;
+  } else {
+    bloc.classList.remove("ouverte");
+    $("fin-phase2-titre").textContent = "Prochaine étape : Phase 2 automatique (Top 10 %)";
+    const detail = etat.totalPhase1 > 0
+      ? "Avancement collectif : " + etat.participantsComplets + " / " + etat.minParticipantsP2 +
+        " participant(s) ayant terminé la Phase 1 (" + etat.videosPretesP2 + " / " + etat.totalPhase1 +
+        " vidéos ont déjà " + etat.minParticipantsP2 + " votes)."
+      : "";
+    $("fin-phase2-texte").textContent =
+      "Dès que toutes les vidéos auront au moins " + etat.minParticipantsP2 +
+      " votes, le Top 10 % s'ouvrira automatiquement avec une note de 1 à 100. Conservez votre code pour revenir ! " + detail;
+    btnP2.hidden = true;
+  }
+}
+
 function montrerFin() {
   for (const s of slots) {
     s.pause();
@@ -710,14 +869,35 @@ function montrerFin() {
   }
   $("fin-code").textContent = etat.code;
   $("fin-statut").textContent = "Enregistrement de vos derniers votes…";
+  $("fin-titre").textContent = etat.phase === 2 ? "Phase 2 terminée — Merci !" : "Phase 1 terminée — Merci !";
+  $("fin-intro").textContent = etat.phase === 2
+    ? "Vous avez évalué toutes les vidéos du Top 10 % sur l'échelle de 1 à 100."
+    : "Vous avez évalué toutes les vidéos de la Phase 1.";
 
-  const totalStats = etat.stats[0] + etat.stats[1] + etat.stats[2] + etat.stats[4];
-  $("fin-stats").hidden = totalStats === 0;
+  // Stats Phase 1 ou Phase 2
+  const estP2 = etat.phase === 2;
+  const totalStatsP1 = etat.stats[0] + etat.stats[1] + etat.stats[2] + etat.stats[4];
+  $("fin-stats").hidden = estP2 || totalStatsP1 === 0;
   $("stat-non").textContent = String(etat.stats[0]);
   $("stat-neutre").textContent = String(etat.stats[1]);
   $("stat-aime").textContent = String(etat.stats[2]);
   $("stat-fav").textContent = String(etat.stats[4]);
 
+  const nbP2 = etat.notesP2Session.length;
+  $("fin-stats-p2").hidden = !estP2 || nbP2 === 0;
+  if (estP2 && nbP2 > 0) {
+    const som = etat.notesP2Session.reduce((a, b) => a + b, 0);
+    const moy = (som / nbP2).toFixed(1);
+    const min = Math.min(...etat.notesP2Session);
+    const max = Math.max(...etat.notesP2Session);
+    $("stat-p2-nb").textContent = String(nbP2);
+    $("stat-p2-moy").textContent = moy;
+    $("stat-p2-minmax").textContent = min + " – " + max;
+  }
+
+  majBlocPhase2Fin();
+
+  // Exports (modes Local & Démo)
   const estLocalOuDemo = etat.mode !== "supabase";
   $("fin-exports").hidden = !estLocalOuDemo;
   if (estLocalOuDemo) {
@@ -733,25 +913,32 @@ function montrerFin() {
       spanNom.className = "rang-nom";
       spanNom.textContent = "#" + (i + 1) + " · " + item.nom;
       const spanPts = document.createElement("span");
-      spanPts.className = "rang-pts" + (item.points === 4 ? " is-fav" : "");
-      spanPts.textContent = (item.points === 4 ? "★ " : "") + item.points + " pt" + (item.points > 1 ? "s" : "");
+      const estFav = item.phase === 1 && item.valeur === 4;
+      spanPts.className = "rang-pts" + (estFav ? " is-fav" : "");
+      spanPts.textContent = item.phase === 2
+        ? item.valeur + " / 100"
+        : (estFav ? "★ " : "") + item.valeur + " pt" + (item.valeur > 1 ? "s" : "");
       div.append(spanNom, spanPts);
       conteneur.appendChild(div);
     }
-    $("btn-export-top85").hidden = classement.length <= 10;
+    $("btn-export-top10").hidden = estP2 || classement.length < 5;
   }
 
   montrerEcran("fin");
 }
 
 async function demarrer(session) {
+  appliquerMetadonneesSession(session);
   etat.code = session.code_reprise;
-  etat.favoris = Number(session.favoris_restants);
-  etat.total = Number(session.total_videos);
-  etat.restantes = Number(session.restantes);
+  etat.phase = Number(session.phase_active || (session.phase2_active ? 2 : 1));
+  etat.favoris = Number(session.favoris_restants ?? QUOTA_FAVORIS_INIT);
+  etat.total = Number(session.total_videos || 0);
+  etat.restantes = Number(session.restantes || 0);
+
   if (etat.mode === "supabase") {
     sauverCode(etat.code);
     etat.stats = { 0: 0, 1: 0, 2: 0, 4: 0 };
+    etat.notesP2Session = [];
   }
 
   file = [];
@@ -771,6 +958,7 @@ async function demarrer(session) {
     badgeSource.hidden = true;
   }
 
+  majInterfacePhase();
   majCompteurs();
   majBoutonSon();
   majBoutonPause();
@@ -849,7 +1037,7 @@ function decrireErreurSupabase(e) {
   const msg = messageErreur(e);
   if (msg.includes("Could not find the function") || (e && e.code === "PGRST202")) {
     return {
-      texte: "Le projet Supabase est connecté, mais le script SQL (supabase_schema.sql) n'a pas encore été exécuté dans le SQL Editor. En attendant, vous pouvez tester le site en mode « Dossier local » ou « Démo rapide ».",
+      texte: "Le projet Supabase est connecté, mais le script SQL (supabase_schema.sql) n'a pas encore été mis à jour dans le SQL Editor. En attendant, vous pouvez tester le site en mode « Dossier local » ou « Démo rapide ».",
       secours: true
     };
   }
@@ -913,17 +1101,15 @@ async function copierTexte(texte) {
    10. DÉMARRAGE : branchement des événements
    --------------------------------------------------------------------- */
 function brancherEvenements() {
-  // Onglets de mode hybride
   for (const btn of document.querySelectorAll(".mode-btn")) {
     btn.addEventListener("click", () => choisirOngletMode(btn.dataset.mode));
   }
   $("btn-basculer-local").addEventListener("click", () => choisirOngletMode("local"));
   $("btn-basculer-demo").addEventListener("click", () => {
     choisirOngletMode("demo");
-    demarrerModeDemo();
+    demarrerModeDemo(1);
   });
 
-  // Supabase accueil
   $("btn-nouvelle").addEventListener("click", nouvelleSession);
 
   $("btn-continuer").addEventListener("click", () => {
@@ -974,32 +1160,91 @@ function brancherEvenements() {
     toast("Session locale réinitialisée.");
   });
 
-  // Mode démo
-  $("btn-lancer-demo").addEventListener("click", demarrerModeDemo);
+  // Mode démo (Phase 1 & Phase 2)
+  $("btn-lancer-demo").addEventListener("click", () => demarrerModeDemo(1));
+  $("btn-lancer-demo-p2").addEventListener("click", () => demarrerModeDemo(2));
 
-  // Bouton reprise auto Supabase
+  // Reprise auto Supabase
   $("btn-reprise-auto").addEventListener("click", () => {
     const memorise = lireCodeSauve();
     if (memorise) reprendre(memorise);
   });
 
-  // Boutons de vote
+  // Passage direct en Phase 2 depuis l'écran de fin
+  $("btn-passer-phase2").addEventListener("click", () => {
+    if (etat.code) reprendre(etat.code);
+  });
+
+  // Boutons de vote Phase 1
   for (const bouton of document.querySelectorAll(".btn-vote")) {
-    bouton.addEventListener("click", () => voter(Number(bouton.dataset.points)));
+    bouton.addEventListener("click", () => soumettreEvaluation(Number(bouton.dataset.points)));
   }
 
-  // Raccourcis clavier (uniquement quand l'écran de vote est actif)
+  // Contrôles Phase 2 (curseur, saisie directe, presets, validation)
+  $("note-p2-slider").addEventListener("input", (ev) => {
+    $("note-p2-input").value = ev.target.value;
+    majNoteP2(ev.target.value);
+  });
+  $("note-p2-input").addEventListener("input", (ev) => {
+    const brut = ev.target.value.trim();
+    if (brut !== "") majNoteP2(brut);
+  });
+  $("note-p2-input").addEventListener("blur", () => {
+    $("note-p2-input").value = String(etat.noteP2Courante);
+  });
+  $("note-p2-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      majNoteP2($("note-p2-input").value);
+      soumettreEvaluation(etat.noteP2Courante);
+    }
+  });
+  for (const preset of document.querySelectorAll(".btn-preset")) {
+    preset.addEventListener("click", () => {
+      const n = Number(preset.dataset.note);
+      $("note-p2-input").value = String(n);
+      majNoteP2(n);
+    });
+  }
+  $("btn-valider-p2").addEventListener("click", () => soumettreEvaluation(etat.noteP2Courante));
+
+  // Raccourcis clavier (écran de vote actif)
   document.addEventListener("keydown", (ev) => {
     if ($("ecran-vote").hidden) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA")) return;
 
-    const correspondance = { "1": 0, "2": 1, "3": 2, "4": 4 };
-    if (ev.key in correspondance) {
-      ev.preventDefault();
-      voter(correspondance[ev.key]);
-      return;
+    const dansInputTexte = ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA");
+    if (dansInputTexte && ev.target.id !== "note-p2-slider") return;
+
+    if (etat.phase === 1) {
+      const correspondance = { "1": 0, "2": 1, "3": 2, "4": 4 };
+      if (ev.key in correspondance) {
+        ev.preventDefault();
+        soumettreEvaluation(correspondance[ev.key]);
+        return;
+      }
+    } else {
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        const pas = ev.shiftKey ? 10 : 1;
+        $("note-p2-input").value = String(bornerNoteP2(etat.noteP2Courante - pas));
+        majNoteP2(etat.noteP2Courante - pas);
+        return;
+      }
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        const pas = ev.shiftKey ? 10 : 1;
+        $("note-p2-input").value = String(bornerNoteP2(etat.noteP2Courante + pas));
+        majNoteP2(etat.noteP2Courante + pas);
+        return;
+      }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        soumettreEvaluation(etat.noteP2Courante);
+        return;
+      }
     }
+
     if (ev.code === "Space") {
       ev.preventDefault();
       basculerPause();
@@ -1051,9 +1296,9 @@ function brancherEvenements() {
     }
   });
 
-  // Exports et retour accueil sur l'écran de fin
+  // Exports et retour accueil
   $("btn-export-csv").addEventListener("click", () => exporterCSV(0));
-  $("btn-export-top85").addEventListener("click", () => exporterCSV(85));
+  $("btn-export-top10").addEventListener("click", () => exporterCSV(0.10));
   $("btn-export-json").addEventListener("click", exporterJSON);
   $("btn-retour-accueil").addEventListener("click", () => {
     majBoutonRepriseAuto();
@@ -1102,6 +1347,7 @@ function majBoutonRepriseAuto() {
 
 function init() {
   brancherEvenements();
+  majNoteP2(NOTE_P2_DEFAUT);
 
   if (!configOk) {
     const alerte = $("alerte-config");

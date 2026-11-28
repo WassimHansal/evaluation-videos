@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0c101b">
-  <meta name="description" content="Application web d'évaluation rapide de vidéos courtes avec reprise par code, quota de favoris, préchargement instantané et mode hybride Supabase / dossier local.">
+  <meta name="description" content="Application web d'évaluation de vidéos courtes en 2 phases : Phase 1 (0 à 4 pts) puis activation automatique de la Phase 2 (Top 10 %, échelle de 1 à 100).">
   <title>Évaluation de vidéos</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -28,8 +28,9 @@
         </div>
         <p class="intro">
           Vous allez visionner des vidéos courtes, une par une, dans un ordre aléatoire.
-          Donnez votre avis sur chacune d'elles. Vous pouvez vous arrêter à tout moment
-          et reprendre plus tard grâce à votre <strong>code de reprise</strong>.
+          L'étude comporte <strong>2 étapes</strong> : un premier tri rapide, puis une note de
+          <strong>1 à 100</strong> sur le Top 10 % (activée automatiquement dès 8 participants).
+          Vous pouvez arrêter à tout moment grâce à votre <strong>code de reprise</strong>.
         </p>
       </div>
 
@@ -111,12 +112,17 @@
       <!-- Panneau Mode Démo -->
       <div id="panel-demo" class="panel-mode" hidden>
         <p class="note-mode">
-          Testez immédiatement toute l'interface sur 3 extraits synthétiques reproduisant les formats réels de l'étude
+          Testez immédiatement les deux phases sur 3 extraits synthétiques reproduisant les formats réels de l'étude
           (<strong>9:16 portrait</strong>, <strong>4:3</strong> et <strong>20:9 panoramique</strong>), sans configuration.
         </p>
-        <button id="btn-lancer-demo" class="btn btn-principal" type="button">
-          Lancer la démo interactive (3 vidéos)
-        </button>
+        <div class="groupe-demo">
+          <button id="btn-lancer-demo" class="btn btn-principal" type="button">
+            Démo Phase 1 (0–4 pts · 3 vidéos)
+          </button>
+          <button id="btn-lancer-demo-p2" class="btn" type="button">
+            Démo Phase 2 (échelle 1–100 · Top 10 %)
+          </button>
+        </div>
       </div>
 
       <p id="erreur-accueil" class="erreur" role="alert" hidden></p>
@@ -133,7 +139,7 @@
       <h2>Votre code de reprise</h2>
       <p class="intro">
         Notez ce code (photo, papier, message à vous-même…). Il vous permettra de
-        reprendre exactement là où vous vous êtes arrêté(e).
+        reprendre exactement là où vous vous êtes arrêté(e), y compris pour la <strong>Phase 2</strong>.
       </p>
       <div id="code-affiche" class="code-gros" aria-label="Code de reprise">----</div>
       <div class="groupe-boutons-code">
@@ -148,7 +154,10 @@
     <header class="entete">
       <div class="progression">
         <div class="progression-meta">
-          <span id="progression-texte" class="mono-num">0 / 0 évaluées</span>
+          <span class="progression-gauche">
+            <span id="badge-phase-vote" class="badge-phase">Phase 1</span>
+            <span id="progression-texte" class="mono-num">0 / 0 évaluées</span>
+          </span>
           <span id="progression-pourcent" class="progression-pourcent mono-num">0 %</span>
         </div>
         <div class="barre" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progression-aria">
@@ -202,7 +211,8 @@
       </div>
     </div>
 
-    <div class="votes">
+    <!-- ===== CONTRÔLES PHASE 1 : 4 BOUTONS (0, +1, +2, +4 FAVORI) ===== -->
+    <div id="votes-phase1" class="votes">
       <button id="btn-non" class="btn-vote vote-non" type="button" data-points="0">
         <span class="vote-haut">
           <svg class="icone-vote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"></path><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"></path></svg>
@@ -236,7 +246,42 @@
       </button>
     </div>
 
-    <p class="legende-clavier">
+    <!-- ===== CONTRÔLES PHASE 2 : ÉCHELLE DE 1 À 100 ===== -->
+    <div id="votes-phase2" class="panneau-p2" hidden>
+      <div class="p2-entete">
+        <div class="p2-libelle">
+          <strong>Évaluez cette vidéo sur 100</strong>
+          <span class="texte-doux">1 = faible · 100 = exceptionnelle</span>
+        </div>
+        <div class="p2-score-bloc" id="p2-score-bloc">
+          <input id="note-p2-input" class="p2-input mono-num" type="number" min="1" max="100" value="50" aria-label="Note entre 1 et 100">
+          <span class="p2-sur-cent mono-num">/ 100</span>
+        </div>
+      </div>
+
+      <div class="p2-curseur-wrap">
+        <input id="note-p2-slider" class="p2-slider" type="range" min="1" max="100" value="50" aria-label="Curseur de note de 1 à 100">
+        <div class="p2-reperes mono-num" aria-hidden="true">
+          <span>1</span><span>25</span><span>50</span><span>75</span><span>100</span>
+        </div>
+      </div>
+
+      <div class="p2-actions">
+        <div class="p2-presets" role="group" aria-label="Raccourcis de note">
+          <button class="btn-preset mono-num" type="button" data-note="10">10</button>
+          <button class="btn-preset mono-num" type="button" data-note="25">25</button>
+          <button class="btn-preset mono-num" type="button" data-note="50">50</button>
+          <button class="btn-preset mono-num" type="button" data-note="75">75</button>
+          <button class="btn-preset mono-num" type="button" data-note="90">90</button>
+          <button class="btn-preset mono-num" type="button" data-note="100">100</button>
+        </div>
+        <button id="btn-valider-p2" class="btn btn-principal btn-valider-p2" type="button">
+          Valider <span id="valider-p2-valeur" class="mono-num">50 / 100</span> <kbd>Entrée</kbd>
+        </button>
+      </div>
+    </div>
+
+    <p id="legende-clavier" class="legende-clavier">
       Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger
     </p>
   </section>
@@ -247,12 +292,21 @@
       <div class="fin-icone" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
       </div>
-      <h2>Merci !</h2>
-      <p class="intro">Vous avez évalué toutes les vidéos de cette session. Votre participation est terminée.</p>
+      <h2 id="fin-titre">Merci !</h2>
+      <p id="fin-intro" class="intro">Vous avez évalué toutes les vidéos de cette étape. Votre participation est enregistrée.</p>
       <p id="fin-statut" class="statut-fin">Enregistrement de vos derniers votes…</p>
       <p class="intro petit">Votre code de reprise : <strong id="fin-code" class="mono-num">----</strong></p>
 
-      <!-- Résumé des votes de la session (affiché en mode local / démo ou si votes en session) -->
+      <!-- Information / transition automatique vers la Phase 2 -->
+      <div id="fin-phase2-bloc" class="fin-phase2-bloc" hidden>
+        <strong id="fin-phase2-titre">Phase 2 (Top 10 %, note 1 à 100)</strong>
+        <p id="fin-phase2-texte" class="texte-doux"></p>
+        <button id="btn-passer-phase2" class="btn btn-principal" type="button" hidden>
+          Commencer la Phase 2 (1 à 100)
+        </button>
+      </div>
+
+      <!-- Résumé Phase 1 -->
       <div id="fin-stats" class="fin-stats" hidden>
         <div class="stat-item"><span class="stat-val mono-num" id="stat-non">0</span><span class="stat-lib">Pas aimé (0)</span></div>
         <div class="stat-item"><span class="stat-val mono-num" id="stat-neutre">0</span><span class="stat-lib">Neutre (+1)</span></div>
@@ -260,11 +314,18 @@
         <div class="stat-item stat-item-fav"><span class="stat-val mono-num" id="stat-fav">0</span><span class="stat-lib">Favoris (+4)</span></div>
       </div>
 
+      <!-- Résumé Phase 2 -->
+      <div id="fin-stats-p2" class="fin-stats fin-stats-3" hidden>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-p2-nb">0</span><span class="stat-lib">Vidéos notées</span></div>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-p2-moy">—</span><span class="stat-lib">Moyenne / 100</span></div>
+        <div class="stat-item"><span class="stat-val mono-num" id="stat-p2-minmax">—</span><span class="stat-lib">Min – Max</span></div>
+      </div>
+
       <!-- Export & classement (mode local / démo) -->
       <div id="fin-exports" class="fin-exports" hidden>
         <div class="exports-actions">
           <button id="btn-export-csv" class="btn btn-principal" type="button">Exporter le classement (CSV)</button>
-          <button id="btn-export-top85" class="btn" type="button">Exporter le Top 85 (CSV)</button>
+          <button id="btn-export-top10" class="btn" type="button">Exporter le Top 10 % (CSV)</button>
           <button id="btn-export-json" class="btn" type="button">Exporter en JSON</button>
         </div>
         <div id="fin-classement" class="fin-classement"></div>
