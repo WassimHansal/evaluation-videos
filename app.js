@@ -64,9 +64,12 @@ const etat = {
 };
 
 const MAX_HISTORIQUE = 50;
+const MAX_SAUTS_AUTO = 5;
 
 let file = [];                  // [{id, url, nom, fileObj?, _ancienVote?}, ...]
 let historique = [];            // [{video, valeur, phase}, ...] pour revenir en arrière
+let videosIgnorees = new Set(); // vidéos illisibles/404 écartées pour cette session (sans vote)
+let erreursConsecutives = 0;
 let serveurEpuise = false;
 let promesseRemplissage = null;
 let votesEnAttente = [];        // [{ phase, video_id, valeur, deltaFavori, tentatives }]
@@ -501,6 +504,8 @@ function charger(slot, video) {
   libererUrlObjet(slot);
   slot.dataset.id = String(video.id);
   slot.dataset.nom = video.nom || "";
+  delete slot.dataset.erreur;
+  delete slot.dataset.retente;
   slot.preload = "auto";
 
   if (video.fileObj) {
@@ -592,7 +597,31 @@ function synchroniserPrechargement() {
   }
 }
 
+function nomVideo(videoOuSlot) {
+  if (!videoOuSlot) return "";
+  const brut = videoOuSlot.nom || (videoOuSlot.dataset && videoOuSlot.dataset.nom) || videoOuSlot.url || videoOuSlot.src || "";
+  if (!brut) return "";
+  try {
+    const clean = brut.split("?")[0];
+    return clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+  } catch (e) {
+    return brut;
+  }
+}
+
+function cacherErreurVideo() {
+  $("erreur-video").hidden = true;
+}
+
+function afficherErreurVideo(message) {
+  slots[actif].pause();
+  $("chargement").hidden = true;
+  $("erreur-video-texte").textContent = message;
+  $("erreur-video").hidden = false;
+}
+
 function initialiserLecteur() {
+  cacherErreurVideo();
   actif = 0;
   for (const s of slots) {
     s.pause();
@@ -600,6 +629,8 @@ function initialiserLecteur() {
     s.removeAttribute("src");
     delete s.dataset.id;
     delete s.dataset.nom;
+    delete s.dataset.erreur;
+    delete s.dataset.retente;
     s.classList.remove("visible");
   }
   charger(slots[0], file[0]);
@@ -620,11 +651,14 @@ function initialiserLecteur() {
 }
 
 function passerALaSuivante() {
+  cacherErreurVideo();
   const ancien = slots[actif];
   actif = 1 - actif;
   const nouveau = slots[actif];
 
-  if (nouveau.dataset.id !== String(file[0].id)) charger(nouveau, file[0]);
+  if (nouveau.dataset.id !== String(file[0].id) || nouveau.dataset.erreur === "1") {
+    charger(nouveau, file[0]);
+  }
 
   ancien.classList.remove("visible");
   ancien.pause();
@@ -645,13 +679,89 @@ function passerALaSuivante() {
   synchroniserPrechargement();
 }
 
+/** Écarte la vidéo illisible courante SANS enregistrer de vote et passe à la suivante. */
+async function ignorerVideoCourante(automatique = false) {
+  if (file.length === 0 || $("ecran-vote").hidden) return;
+
+  cacherErreurVideo();
+  const video = file.shift();
+  const nom = nomVideo(video);
+
+  // Si on était en train de rééditer une vidéo, on annule proprement l'édition locale
+  if (typeof video._ancienVote === "number") {
+    const ancien = video._ancienVote;
+    delete video._ancienVote;
+    etat.restantes = Math.max(0, etat.restantes - 1);
+    if (etat.phase === 1 && ancien === 4) etat.favoris = Math.max(0, etat.favoris - 1);
+    majCompteurs();
+  } else {
+    videosIgnorees.add(video.id);
+  }
+
+  if (automatique) {
+    toast("Vidéo illisible (" + (nom || "#" + video.id) + ") ignorée — passage à la suivante.", 4200);
+  } else {
+    erreursConsecutives = 0;
+  }
+
+  if (file.length === 0 && !serveurEpuise) {
+    $("chargement").hidden = false;
+    slots[actif].pause();
+    await remplirFile();
+    $("chargement").hidden = true;
+  }
+
+  if (file.length === 0) {
+    afficherErreurVideo(
+      "Aucune autre vidéo lisible n'est disponible pour le moment (les vidéos restantes sont peut-être dans un format non pris en charge par ce navigateur)."
+    );
+    return;
+  }
+
+  passerALaSuivante();
+  remplirFile();
+}
+
+/** Gère une erreur de lecture / codec sans jamais bloquer l'utilisateur sur un écran noir. */
+function gererErreurLecture(slot, raison) {
+  if (slot !== slots[actif] || !slot.dataset.id || $("ecran-vote").hidden) return;
+
+  // Une tentative silencieuse si l'erreur peut venir d'un micro-timeout réseau
+  if (raison === "erreur" && slot.dataset.retente !== "1") {
+    slot.dataset.retente = "1";
+    slot.load();
+    jouer(slot);
+    return;
+  }
+
+  slot.dataset.erreur = "1";
+  erreursConsecutives++;
+  const nom = nomVideo(slot) || nomVideo(file[0]);
+  const estMov = /\.mov$/i.test(nom || slot.src);
+
+  const peutSauterAuto = erreursConsecutives <= MAX_SAUTS_AUTO && (file.length > 1 || !serveurEpuise);
+  if (peutSauterAuto) {
+    ignorerVideoCourante(true);
+    return;
+  }
+
+  const detail = raison === "sans-image"
+    ? "Cette vidéo (" + nom + ") n'a pas d'image affichable (codec HEVC/H.265 non supporté par ce navigateur)."
+    : estMov
+      ? "Impossible de lire " + nom + " (fichier .mov ou manquant sur le serveur, ou format non supporté par ce navigateur)."
+      : "Impossible de charger " + (nom || "cette vidéo") + ". Vérifiez votre connexion ou passez à la suivante.";
+
+  afficherErreurVideo(detail);
+}
+
 /* ---------------------------------------------------------------------
    7. FILE D'ATTENTE DES VIDÉOS
    --------------------------------------------------------------------- */
 function remplirFile() {
   if (etat.mode !== "supabase") {
     while (file.length < TAILLE_FILE && reserveLocale.length > 0) {
-      file.push(reserveLocale.shift());
+      const suivante = reserveLocale.shift();
+      if (!videosIgnorees.has(suivante.id)) file.push(suivante);
     }
     if (reserveLocale.length === 0) serveurEpuise = true;
     synchroniserPrechargement();
@@ -663,9 +773,9 @@ function remplirFile() {
       try {
         while (file.length < TAILLE_FILE && !serveurEpuise) {
           const demande = TAILLE_FILE - file.length;
-          const exclure = file.map((v) => v.id).concat(
-            votesEnAttente.filter((v) => v.phase === etat.phase).map((v) => v.video_id)
-          );
+          const exclure = file.map((v) => v.id)
+            .concat(votesEnAttente.filter((v) => v.phase === etat.phase).map((v) => v.video_id))
+            .concat(Array.from(videosIgnorees).filter((id) => typeof id === "number"));
 
           const lignes = await rpc("tirer_videos", {
             p_code: etat.code,
@@ -675,7 +785,7 @@ function remplirFile() {
 
           const recues = (lignes || []).map((l) => ({ id: Number(l.id_video), url: l.url_video }));
           for (const v of recues) {
-            if (!file.some((x) => x.id === v.id)) file.push(v);
+            if (!file.some((x) => x.id === v.id) && !videosIgnorees.has(v.id)) file.push(v);
           }
           if (recues.length < demande) serveurEpuise = true;
 
@@ -1073,6 +1183,8 @@ async function demarrer(session) {
 
   file = [];
   historique = [];
+  videosIgnorees = new Set();
+  erreursConsecutives = 0;
   serveurEpuise = false;
   votesEnAttente = [];
   lecteurPret = false;
@@ -1392,9 +1504,20 @@ function brancherEvenements() {
   // Contrôles lecteur & retour arrière
   $("btn-retour").addEventListener("click", revenirEnArriere);
   $("btn-modifier-dernier").addEventListener("click", revenirEnArriere);
+  $("btn-passer-video").addEventListener("click", () => ignorerVideoCourante(false));
+  $("btn-reessayer-video").addEventListener("click", () => {
+    const s = slots[actif];
+    if (!s.dataset.id) return;
+    cacherErreurVideo();
+    erreursConsecutives = 0;
+    delete s.dataset.erreur;
+    delete s.dataset.retente;
+    s.load();
+    jouer(s);
+  });
   $("btn-pause").addEventListener("click", basculerPause);
   $("scene").addEventListener("click", (ev) => {
-    if (ev.target.closest("#barre-video-wrap")) return;
+    if (ev.target.closest("#barre-video-wrap, #erreur-video")) return;
     basculerPause();
   });
 
@@ -1416,7 +1539,13 @@ function brancherEvenements() {
 
   $("btn-recharger").addEventListener("click", () => {
     const s = slots[actif];
-    if (s.dataset.id) { s.load(); jouer(s); }
+    if (s.dataset.id) {
+      cacherErreurVideo();
+      delete s.dataset.erreur;
+      delete s.dataset.retente;
+      s.load();
+      jouer(s);
+    }
   });
 
   $("btn-quitter").addEventListener("click", async () => {
@@ -1455,12 +1584,22 @@ function brancherEvenements() {
         majBarreTempsVideo();
       }
     });
+    s.addEventListener("loadeddata", () => {
+      if (s !== slots[actif] || !s.dataset.id) return;
+      if (s.videoWidth === 0 && s.videoHeight === 0) {
+        // Cas classique d'un fichier .mov encodé en HEVC/H.265 : audio seul sur écran noir
+        gererErreurLecture(s, "sans-image");
+      } else {
+        erreursConsecutives = 0;
+        cacherErreurVideo();
+      }
+    });
     s.addEventListener("error", () => {
-      if (s === slots[actif] && s.dataset.id) {
-        const suffixe = /\.mov$/i.test(s.dataset.nom || s.src)
-          ? " (format .mov : vérifiez la compatibilité navigateur ou remuxez en .mp4)."
-          : ". Vérifiez votre connexion puis touchez ↻.";
-        toast("Cette vidéo ne se charge pas" + suffixe, 7000);
+      if (!s.dataset.id) return;
+      if (s === slots[actif]) {
+        gererErreurLecture(s, "erreur");
+      } else {
+        s.dataset.erreur = "1";
       }
     });
   }
