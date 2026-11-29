@@ -27,7 +27,7 @@ const SUPABASE_URL = "https://memrayhvcmezjioxptot.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_PqZ-zwWfGEFODOEyd6EfTg_u3Z9HTvh";
 
 const TAILLE_FILE = 3;
-const QUOTA_FAVORIS_INIT = 20;
+const QUOTA_FAVORIS_INIT = 40;
 const NOTE_P2_DEFAUT = 50;
 
 const CLE_STOCKAGE_CODE = "evaluation_videos_code";

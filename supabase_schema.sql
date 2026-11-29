@@ -10,7 +10,7 @@
 --  existante : vidéos, utilisateurs et votes sont préservés).
 --
 --  FONCTIONNEMENT AUTOMATIQUE :
---    - Phase 1 : barème 0 / +1 / +2 / +4 (quota 20 favoris).
+--    - Phase 1 : barème 0 / +1 / +2 / +4 (quota 40 favoris).
 --    - Dès que toutes les vidéos actives ont reçu au moins 8 votes
 --      (soit au moins 8 participants complets), la Phase 2 s'active
 --      AUTOMATIQUEMENT sans action manuelle :
@@ -47,8 +47,8 @@ alter table public.videos add column if not exists phase2_score_p1 numeric(6, 3)
 create table if not exists public.users (
   id                 uuid primary key default gen_random_uuid(),
   code_reprise       text not null unique,
-  favoris_restants   smallint not null default 20
-                     check (favoris_restants between 0 and 20),
+  favoris_restants   smallint not null default 40
+                     check (favoris_restants between 0 and 40),
   created_at         timestamptz not null default now(),
   derniere_activite  timestamptz not null default now()
 );
@@ -65,6 +65,37 @@ create table if not exists public.votes (
 
 create index if not exists idx_votes_video on public.votes (video_id);
 create index if not exists idx_votes_user  on public.votes (user_id);
+
+-- Migration idempotente du quota de favoris : 20 -> 40
+-- Conserve tous les favoris déjà votés et recalcule favoris_restants = 40 - nb_favoris_votes
+-- (ex. si quelqu'un avait 4 restants sur 20, il passe exactement à 24 restants sur 40,
+--  même si le script est exécuté plusieurs fois).
+alter table public.users alter column favoris_restants set default 40;
+
+do $$
+declare
+  v_con text;
+begin
+  for v_con in
+    select conname
+      from pg_constraint
+     where conrelid = 'public.users'::regclass
+       and contype = 'c'
+       and pg_get_constraintdef(oid) ilike '%favoris_restants%'
+  loop
+    execute format('alter table public.users drop constraint %I', v_con);
+  end loop;
+end $$;
+
+alter table public.users
+  add constraint users_favoris_restants_check
+  check (favoris_restants between 0 and 40);
+
+update public.users u
+   set favoris_restants = greatest(
+     0,
+     40 - (select count(*)::int from public.votes x where x.user_id = u.id and x.points = 4)
+   );
 
 -- 1.d Les votes Phase 2 (échelle 1 à 100 sur le Top 10 %) --------------
 create table if not exists public.votes_phase2 (
@@ -506,7 +537,7 @@ $$;
 
 -- 4.d Enregistre OU modifie UN vote Phase 1 (0, 1, 2 ou 4) et vérifie
 --     l'activation automatique de la Phase 2.
---     Gère proprement le quota de 20 favoris lors d'un retour en arrière :
+--     Gère proprement le quota de 40 favoris lors d'un retour en arrière :
 --       - Passage vers Favori (ex. 2 -> 4) : décrémente favoris_restants (-1)
 --       - Retrait d'un Favori (ex. 4 -> 2) : restitue le favori (+1)
 --       - Même note renvoyée (retry réseau) : idempotent, ne modifie rien.
@@ -578,7 +609,7 @@ begin
       end if;
       v_favoris := v_favoris - 1;
     elsif v_ancien_points = 4 and p_points <> 4 then
-      v_favoris := least(20, v_favoris + 1);
+      v_favoris := least(40, v_favoris + 1);
     end if;
 
     update public.votes
@@ -836,7 +867,7 @@ with (security_invoker = true) as
 select
   u.code_reprise,
   coalesce(p1.nb, 0)::int                               as nb_votes_phase1,
-  (20 - u.favoris_restants)                             as favoris_utilises,
+  (40 - u.favoris_restants)                             as favoris_utilises,
   coalesce(p2.nb, 0)::int                               as nb_votes_phase2,
   p2.moy_p2                                             as moyenne_notes_phase2,
   u.created_at,

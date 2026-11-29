@@ -11,7 +11,7 @@ Application web légère (HTML / CSS / JavaScript purs) permettant d'évaluer un
 ## Déroulé en 2 phases (activation automatique)
 
 1. **Phase 1 — Tri rapide (`0 / +1 / +2 / +4 Favori`)**
-   - Barème : `0` (Je n'aime pas), `+1` (Neutre), `+2` (J'aime), `+4` (Mon Favori, plafonné à 20 côté SQL).
+   - Barème : `0` (Je n'aime pas), `+1` (Neutre), `+2` (J'aime), `+4` (Mon Favori, plafonné à 40 côté SQL).
    - Tirage aléatoire sans doublon pour chaque participant.
 2. **Phase 2 — Notation fine (`1 à 100`) sur le Top 10 % (automatique)**
    - Dès que **toutes les vidéos actives ont reçu au moins 8 votes** (soit au moins 8 participants complets), PostgreSQL sélectionne et fige **automatiquement** le **Top 10 %** (86 vidéos sur 854, classées par moyenne de points, puis favoris, puis total).
