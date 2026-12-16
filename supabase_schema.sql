@@ -707,6 +707,41 @@ begin
 end;
 $$;
 
+-- 4.f Liste toutes les vidéos mises en favori (points = 4) par CET utilisateur
+--     uniquement, triées de la plus récente à la plus ancienne.
+create or replace function public.lister_favoris(p_code text)
+returns table (
+  id_video    bigint,
+  url_video   text,
+  titre_video text,
+  vote_le     timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user uuid;
+begin
+  select u.id into v_user
+    from public.users u
+   where u.code_reprise = upper(trim(p_code));
+
+  if v_user is null then
+    raise exception 'SESSION_INVALIDE';
+  end if;
+
+  return query
+    select v.id, v.url, v.titre, x.created_at
+      from public.votes x
+      join public.videos v on v.id = x.video_id
+     where x.user_id = v_user
+       and x.points = 4
+       and v.actif
+     order by x.created_at desc, x.id desc;
+end;
+$$;
+
 
 -- ---------------------------------------------------------------------
 -- 5. VUES D'ANALYSE (dans Supabase : SQL Editor / Table Editor -> Export CSV)
@@ -888,7 +923,7 @@ order by u.derniere_activite desc;
 
 -- ---------------------------------------------------------------------
 -- 6. DROITS D'ACCÈS
---    Seules les 5 fonctions publiques sont exécutables par "anon".
+--    Seules les 6 fonctions publiques sont exécutables par "anon".
 --    activer_phase2() reste réservée à l'administrateur dans le SQL Editor.
 -- ---------------------------------------------------------------------
 revoke all on all tables    in schema public from anon, authenticated;
@@ -900,6 +935,7 @@ grant execute on function public.reprendre_session(text)                   to an
 grant execute on function public.tirer_videos(text, int, bigint[])         to anon;
 grant execute on function public.enregistrer_vote(text, bigint, int)       to anon;
 grant execute on function public.enregistrer_vote_phase2(text, bigint, int) to anon;
+grant execute on function public.lister_favoris(text)                      to anon;
 
 -- Recharge immédiatement le cache de l'API Supabase (PostgREST).
 notify pgrst, 'reload schema';

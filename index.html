@@ -175,6 +175,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
           <span class="retour-libelle">Précédente</span>
         </button>
+        <button id="btn-mes-favoris" class="btn-mini btn-mini-favoris" type="button" title="Visionner mes vidéos mises en favori (F)" aria-label="Visionner mes favoris">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+          <span class="favoris-btn-libelle">Favoris</span>
+          <span id="nb-favoris-badge" class="favoris-badge mono-num">0</span>
+        </button>
         <button id="btn-pause" class="btn-mini" type="button" title="Lecture / Pause (Espace)" aria-label="Lecture ou pause">
           <svg id="icone-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
           <svg id="icone-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><polygon points="6,4 20,12 6,20"></polygon></svg>
@@ -303,7 +308,132 @@
     </p>
   </section>
 
-  <!-- ===================== ÉCRAN 4 : FIN ===================== -->
+  <!-- ===================== ÉCRAN 4 : MES FAVORIS ===================== -->
+  <section id="ecran-favoris" class="ecran ecran-favoris" hidden>
+    <header class="fav-entete">
+      <div class="fav-entete-gauche">
+        <button id="btn-fav-retour" class="btn-mini btn-mini-retour" type="button" title="Revenir à l'évaluation (Échap)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          <span>Retour</span>
+        </button>
+        <div class="fav-titre-bloc">
+          <span class="fav-titre-ligne">
+            <svg class="fav-etoile" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+            <strong>Mes favoris</strong>
+            <span id="fav-compteur-entete" class="badge-phase phase-2 mono-num">0</span>
+          </span>
+          <span id="fav-quota-entete" class="texte-doux mono-num">40 restants</span>
+        </div>
+      </div>
+
+      <div class="outils">
+        <button id="btn-fav-pause" class="btn-mini" type="button" title="Lecture / Pause (Espace)" aria-label="Lecture ou pause">
+          <svg id="icone-fav-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+          <svg id="icone-fav-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><polygon points="6,4 20,12 6,20"></polygon></svg>
+        </button>
+        <button id="btn-fav-son" class="btn-mini" type="button" title="Activer / couper le son (M)" aria-label="Activer ou couper le son">
+          <svg id="icone-fav-son-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          <svg id="icone-fav-son-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
+        </button>
+        <button id="btn-fav-recharger" class="btn-mini" type="button" title="Recharger la vidéo (R)" aria-label="Recharger la vidéo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Chargement initial de la liste des favoris -->
+    <div id="fav-chargement" class="carte fav-etat-carte" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Chargement de vos vidéos favorites…</span>
+    </div>
+
+    <!-- Erreur éventuelle (ex. schéma SQL non mis à jour ou coupure réseau) -->
+    <p id="fav-erreur-globale" class="erreur" role="alert" hidden></p>
+
+    <!-- État vide -->
+    <div id="fav-vide" class="carte fav-etat-carte" hidden>
+      <div class="fav-vide-icone" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+      </div>
+      <h2>Aucune vidéo en favori</h2>
+      <p class="intro">
+        Cliquez sur <strong>Mon Favori</strong> (touche <kbd>4</kbd>) pendant l'évaluation pour retrouver
+        et revoir toutes vos vidéos préférées ici.
+      </p>
+      <button id="btn-fav-vide-retour" class="btn btn-principal" type="button">Retourner à l'évaluation</button>
+    </div>
+
+    <!-- Lecteur + navigation + retrait des favoris + playlist -->
+    <div id="fav-contenu" class="fav-contenu" hidden>
+      <div class="scene scene-fav" id="scene-fav">
+        <video id="video-fav" class="lecteur visible" playsinline loop preload="auto"></video>
+
+        <div id="fav-indicateur-pause" class="indicateur-pause" hidden aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"></polygon></svg>
+        </div>
+
+        <div class="barre-video-wrap" id="fav-barre-wrap" title="Cliquer pour avancer ou reculer dans la vidéo">
+          <span id="fav-info-format" class="video-meta-badge" hidden></span>
+          <div class="barre-video-piste" id="fav-barre-piste">
+            <div id="fav-barre-progres" class="barre-video-progres"></div>
+          </div>
+          <span id="fav-temps" class="video-temps mono-num">0:00 / 0:00</span>
+        </div>
+
+        <div id="fav-erreur-video" class="erreur-video" role="alert" hidden>
+          <p id="fav-erreur-video-texte" class="erreur-video-texte">Impossible de lire cette vidéo favorite sur ce navigateur.</p>
+          <div class="erreur-video-actions">
+            <button id="btn-fav-erreur-suivant" class="btn btn-principal btn-compact" type="button">Favori suivant</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation précédent / suivant -->
+      <div class="fav-nav">
+        <button id="btn-fav-precedent" class="btn btn-compact fav-nav-btn" type="button" title="Favori précédent (←)">
+          ‹ Précédent
+        </button>
+        <div class="fav-nav-info">
+          <strong id="fav-titre-courant" class="mono-num">Vidéo</strong>
+          <span id="fav-position" class="texte-doux mono-num">1 / 1</span>
+        </div>
+        <button id="btn-fav-suivant" class="btn btn-compact fav-nav-btn" type="button" title="Favori suivant (→)">
+          Suivant ›
+        </button>
+      </div>
+
+      <!-- Retirer des favoris / changer le vote -->
+      <div id="fav-zone-modif" class="fav-zone-modif">
+        <span class="fav-modif-libelle">Retirer des favoris et changer le vote <small>(+1 favori récupéré)</small> :</span>
+        <div class="fav-modif-boutons">
+          <button id="btn-fav-vers-aime" class="btn-fav-modif mod-aime" type="button" data-points="2">
+            Passer en J'aime (+2)
+          </button>
+          <button id="btn-fav-vers-neutre" class="btn-fav-modif mod-neutre" type="button" data-points="1">
+            Passer en Neutre (+1)
+          </button>
+          <button id="btn-fav-vers-non" class="btn-fav-modif mod-non" type="button" data-points="0">
+            Je n'aime pas (0)
+          </button>
+        </div>
+      </div>
+
+      <p id="fav-lecture-seule" class="note-mode" hidden>
+        La Phase 2 est active : vos vidéos favorites de Phase 1 sont consultables en lecture seule.
+      </p>
+
+      <!-- Liste rapide pour sauter directement à n'importe quel favori -->
+      <div class="fav-liste-wrap">
+        <div id="fav-liste" class="fav-liste" role="list" aria-label="Liste de mes vidéos favorites"></div>
+      </div>
+
+      <p class="legende-clavier">
+        Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> naviguer · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger · <kbd>Échap</kbd> retour
+      </p>
+    </div>
+  </section>
+
+  <!-- ===================== ÉCRAN 5 : FIN ===================== -->
   <section id="ecran-fin" class="ecran ecran-carte" hidden>
     <div class="carte carte-fin">
       <div class="fin-icone" aria-hidden="true">
@@ -349,6 +479,7 @@
       </div>
 
       <div class="fin-actions-bas">
+        <button id="btn-fin-favoris" class="btn btn-fin-favoris" type="button" hidden>★ Voir mes favoris</button>
         <button id="btn-modifier-dernier" class="btn" type="button" hidden>Modifier la dernière vidéo</button>
         <button id="btn-retour-accueil" class="btn btn-discret" type="button">Retour à l'accueil</button>
       </div>

@@ -86,18 +86,29 @@ let reserveLocale = [];
 let votesLocaux = {};           // { [cleVideo]: { nom, valeur, phase, date } }
 const urlsObjetActives = new Map();
 
+// État dédié à l'écran "Mes favoris"
+let listeFavoris = [];          // [{id, url, nom, fileObj?, voteLe?}, ...]
+let indexFavori = 0;
+let ecranAvantFavoris = "vote"; // "vote" | "fin"
+let statutFinSauve = "";
+let etaitEnPauseAvantFav = false;
+let favEnPause = false;
+let favModifEnCours = false;
+let favBlobUrl = null;
+
 /* ---------------------------------------------------------------------
    3. OUTILS
    --------------------------------------------------------------------- */
 const $ = (id) => document.getElementById(id);
 
 const slots = [$("video-a"), $("video-b")];
+const videoFav = $("video-fav");
 const btnFavori = $("btn-favori");
 
 const attendre = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function montrerEcran(nom) {
-  for (const id of ["accueil", "code", "vote", "fin"]) {
+  for (const id of ["accueil", "code", "vote", "favoris", "fin"]) {
     $("ecran-" + id).hidden = (id !== nom);
   }
 }
@@ -170,6 +181,14 @@ function genererCodeLocal(prefixe) {
   return prefixe + "-" + fin;
 }
 
+function nbFavorisUtilises() {
+  if (etat.mode !== "supabase") {
+    return compterFavorisUtilises(votesLocaux);
+  }
+  const enEditionFavori = (etat.phase === 1 && file[0] && file[0]._ancienVote === 4) ? 1 : 0;
+  return Math.max(0, Math.min(QUOTA_FAVORIS_INIT, QUOTA_FAVORIS_INIT - etat.favoris + enEditionFavori));
+}
+
 function majInterfacePhase() {
   const estP2 = etat.phase === 2;
   $("votes-phase1").hidden = estP2;
@@ -180,8 +199,8 @@ function majInterfacePhase() {
   badge.classList.toggle("phase-2", estP2);
 
   $("legende-clavier").innerHTML = estP2
-    ? "Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> ajuster · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±10 · <kbd>Entrée</kbd> valider · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>Espace</kbd> pause"
-    : "Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger";
+    ? "Raccourcis : <kbd>←</kbd>/<kbd>→</kbd> ajuster · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±10 · <kbd>Entrée</kbd> valider · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>F</kbd> favoris · <kbd>Espace</kbd> pause"
+    : "Raccourcis : <kbd>1</kbd>–<kbd>4</kbd> voter · <kbd>⌫</kbd>/<kbd>Z</kbd> précédente · <kbd>F</kbd> favoris · <kbd>Espace</kbd> pause · <kbd>M</kbd> son · <kbd>R</kbd> recharger";
 }
 
 function majBoutonRetour() {
@@ -246,18 +265,30 @@ function majCompteurs() {
   $("favoris-texte").innerHTML = epuise
     ? "Plus de favori disponible"
     : "+4 pts · " + etat.favoris + " restant" + (etat.favoris > 1 ? "s" : "") + " · <kbd>4</kbd>";
+
+  $("nb-favoris-badge").textContent = String(nbFavorisUtilises());
 }
 
 function majBoutonSon() {
   $("icone-son-on").hidden = etat.sonCoupe;
   $("icone-son-off").hidden = !etat.sonCoupe;
   $("btn-son").setAttribute("aria-pressed", String(etat.sonCoupe));
+
+  $("icone-fav-son-on").hidden = etat.sonCoupe;
+  $("icone-fav-son-off").hidden = !etat.sonCoupe;
+  $("btn-fav-son").setAttribute("aria-pressed", String(etat.sonCoupe));
 }
 
 function majBoutonPause() {
   $("icone-pause").hidden = etat.enPause;
   $("icone-play").hidden = !etat.enPause;
   $("indicateur-pause").hidden = !etat.enPause;
+}
+
+function majBoutonPauseFavori() {
+  $("icone-fav-pause").hidden = favEnPause;
+  $("icone-fav-play").hidden = !favEnPause;
+  $("fav-indicateur-pause").hidden = !favEnPause;
 }
 
 function animerBoutonVote(points) {
@@ -856,18 +887,6 @@ async function soumettreEvaluation(valeur) {
   historique.push({ video: video, valeur: valPropre, phase: etat.phase });
   if (historique.length > MAX_HISTORIQUE) historique.shift();
 
-  majCompteurs();
-  majBoutonRetour();
-
-  if (ancienVote !== undefined && ancienVote !== valPropre) {
-    toast(
-      estP2
-        ? "Note modifiée : " + valPropre + " / 100"
-        : "Vote modifié : " + libelleVotePhase1(valPropre),
-      2600
-    );
-  }
-
   if (etat.mode === "supabase") {
     votesEnAttente.push({
       phase: etat.phase,
@@ -885,6 +904,18 @@ async function soumettreEvaluation(valeur) {
       date: new Date().toISOString()
     };
     sauverSessionLocaleStockee();
+  }
+
+  majCompteurs();
+  majBoutonRetour();
+
+  if (ancienVote !== undefined && ancienVote !== valPropre) {
+    toast(
+      estP2
+        ? "Note modifiée : " + valPropre + " / 100"
+        : "Vote modifié : " + libelleVotePhase1(valPropre),
+      2600
+    );
   }
 
   if (file.length === 0 && serveurEpuise) {
@@ -1056,6 +1087,350 @@ function synchroniserFavoris(reponse) {
 }
 
 /* ---------------------------------------------------------------------
+   8b. VISIONNEUSE « MES FAVORIS » (uniquement les favoris du participant)
+   --------------------------------------------------------------------- */
+function libererBlobFavori() {
+  if (favBlobUrl) {
+    URL.revokeObjectURL(favBlobUrl);
+    favBlobUrl = null;
+  }
+}
+
+function arreterLecteurFavori() {
+  videoFav.pause();
+  libererBlobFavori();
+  videoFav.removeAttribute("src");
+  delete videoFav.dataset.id;
+  delete videoFav.dataset.nom;
+  videoFav.load();
+  favEnPause = false;
+  majBoutonPauseFavori();
+}
+
+function majEnteteFavoris() {
+  const n = listeFavoris.length;
+  $("fav-compteur-entete").textContent = n + " favori" + (n > 1 ? "s" : "");
+  $("fav-quota-entete").textContent = etat.favoris + " / " + QUOTA_FAVORIS_INIT + " restant" + (etat.favoris > 1 ? "s" : "");
+}
+
+function majBarreTempsFavori() {
+  if (!videoFav.dataset.id) return;
+  const d = videoFav.duration;
+  const t = videoFav.currentTime;
+  const pct = Number.isFinite(d) && d > 0 ? Math.min(100, (t / d) * 100) : 0;
+  $("fav-barre-progres").style.width = pct + "%";
+  $("fav-temps").textContent = formaterTemps(t) + " / " + formaterTemps(d);
+}
+
+function majBadgeFormatFavori() {
+  const badge = $("fav-info-format");
+  const w = videoFav.videoWidth;
+  const h = videoFav.videoHeight;
+  if (!w || !h) {
+    badge.hidden = true;
+    return;
+  }
+  const ratio = w / h;
+  let etiquette = "16:9";
+  if (ratio < 0.8) etiquette = "9:16";
+  else if (ratio < 1.15) etiquette = "1:1";
+  else if (ratio < 1.5) etiquette = "4:3";
+  else if (ratio > 2.0) etiquette = "20:9";
+  badge.textContent = etiquette;
+  badge.hidden = false;
+}
+
+function jouerFavori() {
+  favEnPause = false;
+  majBoutonPauseFavori();
+  videoFav.muted = etat.sonCoupe;
+  const promesse = videoFav.play();
+  if (promesse && promesse.catch) {
+    promesse.catch((err) => {
+      if (err && err.name === "NotAllowedError" && !videoFav.muted) {
+        videoFav.muted = true;
+        etat.sonCoupe = true;
+        majBoutonSon();
+        toast("Le navigateur a coupé le son automatiquement. Touchez l'icône son pour le réactiver.");
+        videoFav.play().catch(() => {});
+      }
+    });
+  }
+}
+
+function basculerPauseFavori() {
+  if ($("ecran-favoris").hidden || !videoFav.dataset.id) return;
+  if (videoFav.paused) {
+    favEnPause = false;
+    videoFav.play().catch(() => {});
+  } else {
+    favEnPause = true;
+    videoFav.pause();
+  }
+  majBoutonPauseFavori();
+}
+
+function rendreListeFavoris() {
+  const conteneur = $("fav-liste");
+  conteneur.innerHTML = "";
+  for (let i = 0; i < listeFavoris.length; i++) {
+    const fav = listeFavoris[i];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fav-item" + (i === indexFavori ? " actif" : "");
+    btn.setAttribute("role", "listitem");
+    btn.dataset.index = String(i);
+
+    const num = document.createElement("span");
+    num.className = "fav-item-num";
+    num.textContent = "#" + (i + 1);
+
+    const nom = document.createElement("span");
+    nom.textContent = fav.nom || ("Vidéo #" + fav.id);
+
+    btn.append(num, nom);
+    btn.addEventListener("click", () => afficherFavori(i));
+    conteneur.appendChild(btn);
+  }
+}
+
+function afficherFavori(idx) {
+  if (listeFavoris.length === 0) return;
+  const total = listeFavoris.length;
+  indexFavori = ((idx % total) + total) % total;
+  const fav = listeFavoris[indexFavori];
+
+  libererBlobFavori();
+  $("fav-erreur-video").hidden = true;
+  videoFav.dataset.id = String(fav.id);
+  videoFav.dataset.nom = fav.nom || "";
+
+  if (fav.fileObj) {
+    favBlobUrl = URL.createObjectURL(fav.fileObj);
+    videoFav.src = favBlobUrl;
+  } else {
+    videoFav.src = fav.url;
+  }
+  videoFav.load();
+
+  $("fav-barre-progres").style.width = "0%";
+  $("fav-temps").textContent = "0:00 / 0:00";
+  $("fav-info-format").hidden = true;
+
+  $("fav-titre-courant").textContent = fav.nom || ("Vidéo #" + fav.id);
+  $("fav-position").textContent = (indexFavori + 1) + " / " + total;
+  $("btn-fav-precedent").disabled = total <= 1;
+  $("btn-fav-suivant").disabled = total <= 1;
+
+  for (const el of document.querySelectorAll("#fav-liste .fav-item")) {
+    const estActif = Number(el.dataset.index) === indexFavori;
+    el.classList.toggle("actif", estActif);
+    if (estActif) el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }
+
+  jouerFavori();
+}
+
+function naviguerFavori(delta) {
+  if (listeFavoris.length <= 1) return;
+  afficherFavori(indexFavori + delta);
+}
+
+function afficherVueFavoris() {
+  majEnteteFavoris();
+
+  if (listeFavoris.length === 0) {
+    arreterLecteurFavori();
+    $("fav-contenu").hidden = true;
+    $("fav-vide").hidden = false;
+    return;
+  }
+
+  $("fav-vide").hidden = true;
+  $("fav-contenu").hidden = false;
+
+  const lectureSeule = etat.mode === "supabase" && (etat.phase === 2 || etat.phase2Active);
+  $("fav-zone-modif").hidden = lectureSeule;
+  $("fav-lecture-seule").hidden = !lectureSeule;
+
+  rendreListeFavoris();
+  afficherFavori(indexFavori);
+}
+
+async function ouvrirFavoris() {
+  if (!$("ecran-favoris").hidden) return;
+
+  ecranAvantFavoris = !$("ecran-fin").hidden ? "fin" : "vote";
+  if (ecranAvantFavoris === "fin") {
+    statutFinSauve = $("fin-statut").textContent;
+  } else {
+    etaitEnPauseAvantFav = etat.enPause || slots[actif].paused;
+    slots[actif].pause();
+  }
+
+  arreterLecteurFavori();
+  $("fav-erreur-globale").hidden = true;
+  $("fav-vide").hidden = true;
+  $("fav-contenu").hidden = true;
+  $("fav-chargement").hidden = false;
+  majEnteteFavoris();
+  majBoutonSon();
+  montrerEcran("favoris");
+
+  try {
+    let resultats = [];
+
+    if (etat.mode === "supabase") {
+      if (votesEnAttente.length > 0) {
+        await Promise.race([traiterVotes(), attendre(2500)]);
+      }
+      const lignes = await rpc("lister_favoris", { p_code: etat.code });
+      resultats = (lignes || []).map((l) => ({
+        id: Number(l.id_video),
+        url: l.url_video,
+        nom: l.titre_video || nomVideo({ url: l.url_video }) || ("Vidéo #" + l.id_video),
+        voteLe: l.vote_le
+      }));
+    } else if (etat.mode === "local") {
+      const parNom = new Map(fichiersLocaux.map((f) => [f.name, f]));
+      resultats = Object.entries(votesLocaux)
+        .filter(([, v]) => (v.phase || 1) === 1 && valeurVoteLocal(v) === 4)
+        .sort(([, a], [, b]) => String(b.date || "").localeCompare(String(a.date || "")))
+        .map(([cle, v]) => ({
+          id: cle,
+          nom: v.nom || cle,
+          fileObj: parNom.get(cle) || null,
+          voteLe: v.date || ""
+        }))
+        .filter((item) => Boolean(item.fileObj));
+    } else {
+      const parId = new Map(CLIPS_DEMO.map((c) => [String(c.id), c]));
+      resultats = Object.entries(votesLocaux)
+        .filter(([, v]) => (v.phase || 1) === 1 && valeurVoteLocal(v) === 4)
+        .sort(([, a], [, b]) => String(b.date || "").localeCompare(String(a.date || "")))
+        .map(([cle, v]) => {
+          const clip = parId.get(String(cle));
+          return clip ? { id: clip.id, url: clip.url, nom: clip.nom, voteLe: v.date || "" } : null;
+        })
+        .filter(Boolean);
+    }
+
+    // Si l'utilisateur a déjà refermé l'écran pendant le chargement, on s'arrête proprement
+    if ($("ecran-favoris").hidden) return;
+
+    listeFavoris = resultats;
+    indexFavori = 0;
+    $("fav-chargement").hidden = true;
+    afficherVueFavoris();
+  } catch (e) {
+    if ($("ecran-favoris").hidden) return;
+    $("fav-chargement").hidden = true;
+    const msg = messageErreur(e);
+    if (msg.includes("SESSION_INVALIDE")) {
+      sessionInvalide();
+      return;
+    }
+    const texte = (msg.includes("Could not find the function") || (e && e.code === "PGRST202"))
+      ? "La fonction SQL « lister_favoris » n'est pas encore installée dans Supabase. Exécutez la nouvelle version de supabase_schema.sql dans le SQL Editor."
+      : "Impossible de charger vos vidéos favorites (" + msg + "). Vérifiez votre connexion.";
+    $("fav-erreur-globale").textContent = texte;
+    $("fav-erreur-globale").hidden = false;
+  }
+}
+
+function fermerFavoris() {
+  if ($("ecran-favoris").hidden) return;
+  arreterLecteurFavori();
+
+  if (ecranAvantFavoris === "fin") {
+    montrerFin();
+    if (statutFinSauve) $("fin-statut").textContent = statutFinSauve;
+  } else {
+    montrerEcran("vote");
+    majCompteurs();
+    majIndicateurEdition();
+    majBoutonRetour();
+    majBoutonSon();
+    if (!etaitEnPauseAvantFav && slots[actif].dataset.id && $("erreur-video").hidden) {
+      etat.enPause = false;
+      majBoutonPause();
+      slots[actif].play().catch(() => {});
+    }
+  }
+}
+
+async function changerVoteFavori(nouveauPoints) {
+  if (favModifEnCours || listeFavoris.length === 0) return;
+  if (etat.mode === "supabase" && (etat.phase === 2 || etat.phase2Active)) return;
+
+  const fav = listeFavoris[indexFavori];
+  favModifEnCours = true;
+  const boutons = document.querySelectorAll(".btn-fav-modif");
+  for (const b of boutons) b.disabled = true;
+
+  try {
+    const enEditionActuelle = Boolean(
+      etat.phase === 1 && file[0] && String(file[0].id) === String(fav.id) && typeof file[0]._ancienVote === "number"
+    );
+
+    if (etat.mode === "supabase") {
+      const reponse = await rpc("enregistrer_vote", {
+        p_code: etat.code,
+        p_video_id: fav.id,
+        p_points: nouveauPoints
+      });
+
+      if (enEditionActuelle) file[0]._ancienVote = nouveauPoints;
+      synchroniserFavoris(reponse);
+      if (etat.stats[4] > 0) {
+        etat.stats[4]--;
+        if (nouveauPoints in etat.stats) etat.stats[nouveauPoints]++;
+      }
+    } else {
+      votesLocaux[fav.id] = {
+        nom: fav.nom || String(fav.id),
+        phase: 1,
+        valeur: nouveauPoints,
+        date: new Date().toISOString()
+      };
+      sauverSessionLocaleStockee();
+
+      if (enEditionActuelle) file[0]._ancienVote = nouveauPoints;
+      etat.stats = calculerStatsDepuisVotes(votesLocaux);
+      const enEditionFav = (etat.phase === 1 && file[0] && file[0]._ancienVote === 4) ? 1 : 0;
+      etat.favoris = Math.max(
+        0,
+        Math.min(QUOTA_FAVORIS_INIT, QUOTA_FAVORIS_INIT - compterFavorisUtilises(votesLocaux) + enEditionFav)
+      );
+      majCompteurs();
+    }
+
+    // Met à jour l'historique de session si cette vidéo s'y trouve
+    for (const h of historique) {
+      if (h.phase === 1 && String(h.video.id) === String(fav.id)) {
+        h.valeur = nouveauPoints;
+      }
+    }
+
+    listeFavoris.splice(indexFavori, 1);
+    if (indexFavori >= listeFavoris.length) indexFavori = Math.max(0, listeFavoris.length - 1);
+
+    afficherVueFavoris();
+    toast("Retiré des favoris → " + libelleVotePhase1(nouveauPoints) + " (+1 favori récupéré)", 3400);
+  } catch (e) {
+    const msg = messageErreur(e);
+    if (msg.includes("SESSION_INVALIDE")) {
+      sessionInvalide();
+      return;
+    }
+    toast("Impossible de modifier ce vote (" + msg + "). Réessayez.", 6000);
+  } finally {
+    favModifEnCours = false;
+    for (const b of boutons) b.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------------
    9. ÉCRANS ET SESSION
    --------------------------------------------------------------------- */
 function appliquerMetadonneesSession(session) {
@@ -1161,6 +1536,11 @@ function montrerFin() {
     $("btn-export-top10").hidden = estP2 || classement.length < 5;
   }
 
+  const nbFav = nbFavorisUtilises();
+  const btnFinFav = $("btn-fin-favoris");
+  btnFinFav.hidden = nbFav === 0;
+  btnFinFav.textContent = "★ Voir mes favoris (" + nbFav + ")";
+
   const peutModifierDernier = historique.length > 0 && historique[historique.length - 1].phase === etat.phase;
   $("btn-modifier-dernier").hidden = !peutModifierDernier;
 
@@ -1183,6 +1563,9 @@ async function demarrer(session) {
 
   file = [];
   historique = [];
+  listeFavoris = [];
+  indexFavori = 0;
+  arreterLecteurFavori();
   videosIgnorees = new Set();
   erreursConsecutives = 0;
   serveurEpuise = false;
@@ -1451,10 +1834,33 @@ function brancherEvenements() {
   }
   $("btn-valider-p2").addEventListener("click", () => soumettreEvaluation(etat.noteP2Courante));
 
-  // Raccourcis clavier (écran de vote actif)
+  // Raccourcis clavier (écran de vote ou écran Mes favoris actif)
   document.addEventListener("keydown", (ev) => {
-    if ($("ecran-vote").hidden) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+    // Raccourcis de la visionneuse « Mes favoris »
+    if (!$("ecran-favoris").hidden) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        fermerFavoris();
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        naviguerFavori(-1);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        naviguerFavori(1);
+      } else if (ev.code === "Space") {
+        ev.preventDefault();
+        basculerPauseFavori();
+      } else if (ev.key === "m" || ev.key === "M") {
+        $("btn-fav-son").click();
+      } else if (ev.key === "r" || ev.key === "R") {
+        $("btn-fav-recharger").click();
+      }
+      return;
+    }
+
+    if ($("ecran-vote").hidden) return;
 
     const dansInputTexte = ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA");
     if (dansInputTexte && ev.target.id !== "note-p2-slider") return;
@@ -1494,6 +1900,9 @@ function brancherEvenements() {
     } else if (ev.key === "Backspace" || ev.key === "z" || ev.key === "Z") {
       ev.preventDefault();
       revenirEnArriere();
+    } else if (ev.key === "f" || ev.key === "F") {
+      ev.preventDefault();
+      ouvrirFavoris();
     } else if (ev.key === "m" || ev.key === "M") {
       $("btn-son").click();
     } else if (ev.key === "r" || ev.key === "R") {
@@ -1504,6 +1913,8 @@ function brancherEvenements() {
   // Contrôles lecteur & retour arrière
   $("btn-retour").addEventListener("click", revenirEnArriere);
   $("btn-modifier-dernier").addEventListener("click", revenirEnArriere);
+  $("btn-mes-favoris").addEventListener("click", ouvrirFavoris);
+  $("btn-fin-favoris").addEventListener("click", ouvrirFavoris);
   $("btn-passer-video").addEventListener("click", () => ignorerVideoCourante(false));
   $("btn-reessayer-video").addEventListener("click", () => {
     const s = slots[actif];
@@ -1533,6 +1944,7 @@ function brancherEvenements() {
   $("btn-son").addEventListener("click", () => {
     etat.sonCoupe = !etat.sonCoupe;
     for (const s of slots) s.muted = etat.sonCoupe;
+    videoFav.muted = etat.sonCoupe;
     majBoutonSon();
     if (!etat.sonCoupe && !etat.enPause) slots[actif].play().catch(() => {});
   });
@@ -1550,6 +1962,7 @@ function brancherEvenements() {
 
   $("btn-quitter").addEventListener("click", async () => {
     if (etat.mode === "supabase") await traiterVotes();
+    arreterLecteurFavori();
     for (const s of slots) {
       s.pause();
       libererUrlObjet(s);
@@ -1561,11 +1974,69 @@ function brancherEvenements() {
     }
   });
 
+  // Contrôles de l'écran « Mes favoris »
+  $("btn-fav-retour").addEventListener("click", fermerFavoris);
+  $("btn-fav-vide-retour").addEventListener("click", fermerFavoris);
+  $("btn-fav-precedent").addEventListener("click", () => naviguerFavori(-1));
+  $("btn-fav-suivant").addEventListener("click", () => naviguerFavori(1));
+  $("btn-fav-erreur-suivant").addEventListener("click", () => naviguerFavori(1));
+  $("btn-fav-pause").addEventListener("click", basculerPauseFavori);
+  $("scene-fav").addEventListener("click", (ev) => {
+    if (ev.target.closest("#fav-barre-wrap, #fav-erreur-video")) return;
+    basculerPauseFavori();
+  });
+  $("fav-barre-piste").addEventListener("click", (ev) => {
+    if (!Number.isFinite(videoFav.duration) || videoFav.duration <= 0) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    videoFav.currentTime = ratio * videoFav.duration;
+    majBarreTempsFavori();
+  });
+  $("btn-fav-son").addEventListener("click", () => {
+    etat.sonCoupe = !etat.sonCoupe;
+    for (const s of slots) s.muted = etat.sonCoupe;
+    videoFav.muted = etat.sonCoupe;
+    majBoutonSon();
+    if (!etat.sonCoupe && !favEnPause && videoFav.dataset.id) videoFav.play().catch(() => {});
+  });
+  $("btn-fav-recharger").addEventListener("click", () => {
+    if (!videoFav.dataset.id) return;
+    $("fav-erreur-video").hidden = true;
+    videoFav.load();
+    jouerFavori();
+  });
+  for (const btn of document.querySelectorAll(".btn-fav-modif")) {
+    btn.addEventListener("click", () => changerVoteFavori(Number(btn.dataset.points)));
+  }
+
+  videoFav.addEventListener("timeupdate", majBarreTempsFavori);
+  videoFav.addEventListener("loadedmetadata", () => {
+    majBadgeFormatFavori();
+    majBarreTempsFavori();
+  });
+  videoFav.addEventListener("loadeddata", () => {
+    if (!videoFav.dataset.id) return;
+    if (videoFav.videoWidth === 0 && videoFav.videoHeight === 0) {
+      $("fav-erreur-video-texte").textContent = "Cette vidéo favorite n'a pas d'image affichable (codec HEVC non supporté par ce navigateur).";
+      $("btn-fav-erreur-suivant").hidden = listeFavoris.length <= 1;
+      $("fav-erreur-video").hidden = false;
+    } else {
+      $("fav-erreur-video").hidden = true;
+    }
+  });
+  videoFav.addEventListener("error", () => {
+    if (!videoFav.dataset.id || $("ecran-favoris").hidden) return;
+    $("fav-erreur-video-texte").textContent = "Impossible de lire cette vidéo favorite sur ce navigateur.";
+    $("btn-fav-erreur-suivant").hidden = listeFavoris.length <= 1;
+    $("fav-erreur-video").hidden = false;
+  });
+
   // Exports et retour accueil
   $("btn-export-csv").addEventListener("click", () => exporterCSV(0));
   $("btn-export-top10").addEventListener("click", () => exporterCSV(0.10));
   $("btn-export-json").addEventListener("click", exporterJSON);
   $("btn-retour-accueil").addEventListener("click", () => {
+    arreterLecteurFavori();
     majBoutonRepriseAuto();
     montrerEcran("accueil");
     if (etat.mode === "local" && fichiersLocaux.length > 0) {
